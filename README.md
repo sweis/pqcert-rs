@@ -1,7 +1,8 @@
 # pqcert-rs: CNSA 2.0 X.509 certificates
 
 A small Rust library and CLI that creates and validates X.509 certificates and
-certificate requests using only CNSA 2.0 algorithms.
+certificate requests using only CNSA 2.0 algorithms. It also supports
+[Merkle Tree Certificates](#merkle-tree-certificates), which need SHA-256.
 
 **Warning**: This code is experimental and not ready for production. It is
 mostly AI generated and has not had human review.
@@ -70,7 +71,7 @@ OK
 | `request KEY USAGE SUBJECT [ALT_NAME...]` | Create a PKCS #10 request. |
 | `sign CA_KEY CA_CERT DURATION USAGE [REQUEST]` | Issue a certificate for a request. |
 | `sign-key CA_KEY CA_CERT DURATION USAGE PUBLIC_KEY SUBJECT [ALT_NAME...]` | Issue a certificate for an ML-KEM public key. |
-| `verify TRUSTED [CHAIN] [--at TIME] [--json]` | Validate a chain. Exits with 1 on failure. |
+| `verify TRUSTED [CHAIN] [SUBTREES] [--at TIME] [--json]` | Validate a chain. Exits with 1 on failure. |
 | `inspect [FILE] [--json]` | Show certificates, requests or public keys, and why they do not conform. Does not check certificate signatures. |
 
 | Argument | Values |
@@ -213,6 +214,54 @@ pqcert self-sign dev.key 30d server-auth CN=localhost dns:localhost ip:127.0.0.1
 pqcert verify dev.crt dev.crt
 ```
 
+## Merkle Tree Certificates
+
+pqcert implements
+[draft-ietf-plants-merkle-tree-certs-08](https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs/).
+The CA appends each certificate to a log and proves inclusion instead of signing
+the certificate. Keys and cosignatures are ML-DSA-87 or ML-KEM-1024, but these
+certificates are **outside the CNSA 2.0 profile**: the tree uses SHA-256, the
+only hash the draft defines. `verify` only accepts them if `TRUSTED` contains
+their Merkle Tree CA.
+
+| Command | Purpose |
+|---|---|
+| `mtc ca KEY DURATION ID` | Create or renew the unsigned CA certificate. |
+| `mtc new-log CA_CERT LOG [NUMBER]` | Create an empty issuance log. |
+| `mtc sign CA_KEY CA_CERT LOG DURATION USAGE [REQUEST]` | Log and issue a standalone certificate. |
+| `mtc sign-key CA_KEY CA_CERT LOG DURATION USAGE PUBLIC_KEY SUBJECT [ALT_NAME...]` | The same for an ML-KEM public key. |
+| `mtc landmark LOG` | Add a landmark and print the subtrees to trust. |
+| `mtc compact LOG [CERT]` | Convert a certificate to its landmark-relative form. |
+
+`ID` is an OID below your IANA Private Enterprise Number, without the
+`1.3.6.1.4.1` prefix. 32473 is reserved for documentation.
+
+```sh
+pqcert generate-key mtc.key
+pqcert mtc ca mtc.key 180d 32473.1 > mtc.crt
+pqcert mtc new-log mtc.crt mtc.log
+
+# A standalone certificate carries the CA's signature (about 7.5 KB)
+pqcert mtc sign mtc.key mtc.crt mtc.log 7d server-auth server.csr > standalone.crt
+pqcert verify mtc.crt standalone.crt
+
+# A landmark-relative certificate carries no signature (about 3 KB), so the
+# verifier needs the current subtree hashes
+pqcert mtc landmark mtc.log > subtrees.txt
+pqcert mtc compact mtc.log standalone.crt > compact.crt
+pqcert verify mtc.crt compact.crt subtrees.txt
+```
+
+- Protect `subtrees.txt` like a trust anchor. Whoever can change it, or the log
+  it comes from, can make verifiers accept any certificate from this CA.
+- Never restore the log from an older copy or run two copies of it. If it is
+  lost, start a new one with the next log number.
+- Do not use the CA key for anything else.
+- Identify these certificates by issuer and serial. The proof, and so the
+  fingerprint, differs between the standalone and compact forms.
+- Only the CA's cosignature is checked, so there is no transparency guarantee.
+  External cosigners, checkpoints and log serving are not implemented.
+
 ## Library
 
 See `src/lib.rs` for the library API. Use `default-features = false` to skip the
@@ -244,7 +293,7 @@ See [notes/design.md](notes/design.md) for the reasoning and references.
 make          # rustfmt, clippy and tests (a few seconds)
 make interop  # cross-check with OpenSSL 3.5+, including a mutual TLS handshake
 make audit    # cargo audit and cargo deny
-make fuzz TARGET=parse DURATION=60   # also: verify, request, issue
+make fuzz TARGET=parse DURATION=60   # optional, not run in CI; also: verify, request, issue
 ```
 
 Test vectors are described in [testdata/README.md](testdata/README.md).

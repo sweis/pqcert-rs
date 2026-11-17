@@ -13,6 +13,7 @@ use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::name::Name;
 
 use crate::error::{Error, Result, ensure};
+use crate::mtc::{ID_RDNA_TRUST_ANCHOR_ID, TrustAnchorId};
 
 const DIRECTORY_STRING: &[Tag] = &[Tag::PrintableString, Tag::Utf8String];
 const PRINTABLE_STRING: &[Tag] = &[Tag::PrintableString];
@@ -204,6 +205,9 @@ pub(crate) fn check_name(name: &Name) -> Result<()> {
 
 fn check_attribute(attribute: &AttributeTypeAndValue) -> Result<()> {
     let value = &attribute.value;
+    if attribute.oid == ID_RDNA_TRUST_ANCHOR_ID {
+        return TrustAnchorId::from_attribute_value(value).map(drop);
+    }
     let text = match value.tag() {
         Tag::PrintableString => PrintableStringRef::try_from(value).map(|s| s.as_str()).ok(),
         Tag::Utf8String => Utf8StringRef::try_from(value).map(|s| s.as_str()).ok(),

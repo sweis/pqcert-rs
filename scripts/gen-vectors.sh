@@ -73,7 +73,10 @@ ca() { local n=$1 e=$2; shift 2; cert "$n" /CN=CA ca root root "$@"; expect root
 leaf() { local n=$1 e=$2; shift 2; cert "$n" /CN=Leaf leaf root root "$@"; expect root "$n" "$e"; }
 kem() { local n=$1 e=$2; shift 2; cert "$n" /CN=KEM kem root root "$@"; expect root "$n" "$e"; }
 
-# --- Certificates that pqcert reproduces byte for byte (see src/issue.rs) ---
+# --- Certificates that pqcert reproduces byte for byte (see src/tests.rs) ---
+
+# pqcert generates nothing that lasts longer than 180 days.
+FROM=20291001000000Z TO=20300329235959Z
 
 cert root "/C=US/O=Example/CN=Root" root self root $CA $CA_KU "$(ski root)" $NO_AKI
 expect root root ok
@@ -85,9 +88,10 @@ expect root leaf,ca ok
 cert kem / kem ca ca $ENCIPHER extendedKeyUsage=emailProtection \
   subjectAltName=critical,email:a@example.com "$(ski kem)" $AKI
 expect root kem,ca ok
-TO=20500101000000Z cert self-signed-leaf /CN=Leaf leaf self leaf \
+cert self-signed-leaf /CN=Leaf leaf self leaf \
   $SIGN extendedKeyUsage=critical,timeStamping "$(ski leaf)" $AKI
 expect self-signed-leaf self-signed-leaf ok
+unset FROM TO
 
 # --- Other valid certificates ---
 
@@ -219,6 +223,11 @@ expect root below-sub-ca,sub-ca,ca-path-len-1 ok
 ca ca-server-only ok $CA $CA_KU $SERVER "$(ski ca)" $AKI
 expect root below-sub-ca,sub-ca,ca-server-only ok
 expect root leaf,ca-server-only "purpose is not allowed"
+
+# Dates from 2050 use GeneralizedTime. pqcert also reproduces the second one.
+TO=20500101000000Z leaf leaf-until-2050 ok $SIGN $SERVER $AKI
+FROM=20491231235959Z TO=20500101000000Z root generalized-time \
+  "only valid from 2049-12-31T23:59:59Z to 2050-01-01" $CA $CA_KU "$(ski root)" $NO_AKI
 
 # --- Certificate requests ---
 

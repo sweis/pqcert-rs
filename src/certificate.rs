@@ -6,9 +6,12 @@ use crate::encoding::{decode_canonical, decode_labeled, decode_one, encode_pem};
 use crate::error::Result;
 use crate::extensions::Extensions;
 use crate::key::PublicKey;
+use crate::mtc::Proof;
 use crate::profile;
 
-/// A certificate that is canonical DER and conforms to the CNSA 2.0 profile.
+/// A certificate that is canonical DER and conforms to the CNSA 2.0 profile,
+/// or a Merkle Tree Certificate that follows it where possible (see
+/// [`Certificate::is_cnsa2`]).
 ///
 /// Its signature has not been checked. Use [`crate::verify_chain`] for that.
 #[derive(Clone, Debug)]
@@ -17,6 +20,7 @@ pub struct Certificate {
     inner: x509_cert::Certificate,
     public_key: PublicKey,
     extensions: Extensions,
+    mtc_proof: Option<Proof>,
 }
 
 impl Certificate {
@@ -29,12 +33,13 @@ impl Certificate {
         let tbs = inner.tbs_certificate();
         let public_key = PublicKey::from_spki(tbs.subject_public_key_info())?;
         let extensions = Extensions::decode(tbs.extensions().map_or(&[], Vec::as_slice))?;
-        profile::check(&inner, public_key.algorithm(), &extensions)?;
+        let mtc_proof = profile::check(&inner, public_key.algorithm(), &extensions)?;
         Ok(Self {
             der: der.to_vec(),
             inner,
             public_key,
             extensions,
+            mtc_proof,
         })
     }
 
@@ -77,6 +82,17 @@ impl Certificate {
     /// The decoded extensions.
     pub fn extensions(&self) -> &Extensions {
         &self.extensions
+    }
+
+    /// The proof of a Merkle Tree Certificate.
+    pub fn mtc_proof(&self) -> Option<&Proof> {
+        self.mtc_proof.as_ref()
+    }
+
+    /// False for Merkle Tree Certificates and their CAs, which use SHA-256 and
+    /// are not signed directly.
+    pub fn is_cnsa2(&self) -> bool {
+        self.mtc_proof.is_none() && self.extensions.mtc_ca.is_none()
     }
 
     /// First second of validity, in seconds since the Unix epoch.

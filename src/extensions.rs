@@ -15,6 +15,7 @@ use x509_cert::ext::pkix::{
 use crate::encoding::decode_canonical;
 use crate::error::{Result, ensure};
 use crate::key::Algorithm;
+use crate::mtc::MtcCa;
 use crate::name::{AltName, Subject};
 
 /// What the subject's key may be used for.
@@ -53,6 +54,7 @@ pub struct Extensions {
     pub subject_key_id: Option<Decoded<SubjectKeyIdentifier>>,
     pub authority_key_id: Option<Decoded<AuthorityKeyIdentifier>>,
     pub policies: Option<Decoded<CertificatePolicies>>,
+    pub mtc_ca: Option<Decoded<MtcCa>>,
     /// Everything else, undecoded.
     pub other: Vec<Extension>,
 }
@@ -73,6 +75,7 @@ impl Extensions {
                 SubjectKeyIdentifier::OID => out.subject_key_id = Some(decode(ext)?),
                 AuthorityKeyIdentifier::OID => out.authority_key_id = Some(decode(ext)?),
                 CertificatePolicies::OID => out.policies = Some(decode(ext)?),
+                MtcCa::OID => out.mtc_ca = Some(decode(ext)?),
                 _ => out.other.push(ext.clone()),
             }
         }

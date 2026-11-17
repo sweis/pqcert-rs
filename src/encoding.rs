@@ -38,8 +38,11 @@ pub fn decode_blocks(input: &[u8]) -> Result<Vec<Block>> {
         let mut decoder = pem::Decoder::new_detect_wrap(block).map_err(pem_error)?;
         let mut der = Zeroizing::new(vec![0; decoder.remaining_len()]);
         decoder.decode(&mut der).map_err(pem_error)?;
-        let label = Some(decoder.type_label().to_owned());
-        blocks.push(Block { label, der });
+        // Server-side metadata that may precede a chain (draft-ietf-tls-trust-anchor-ids).
+        if decoder.type_label() != "CERTIFICATE PROPERTIES" {
+            let label = Some(decoder.type_label().to_owned());
+            blocks.push(Block { label, der });
+        }
         rest = tail;
     }
     if blocks.is_empty() {
@@ -122,10 +125,18 @@ pub(crate) fn sign_envelope(
     rng: &mut impl TryCryptoRng,
 ) -> Result<Vec<u8>> {
     let signature = key.sign(to_be_signed, rng)?;
+    encode_envelope(to_be_signed, Algorithm::MlDsa87.identifier(), &signature)
+}
+
+pub(crate) fn encode_envelope(
+    to_be_signed: &[u8],
+    algorithm: AlgorithmIdentifierRef<'_>,
+    signature: &[u8],
+) -> Result<Vec<u8>> {
     let signed = Signed {
         to_be_signed: AnyRef::from_der(to_be_signed)?,
-        algorithm: Algorithm::MlDsa87.identifier(),
-        signature: BitStringRef::from_bytes(&signature)?,
+        algorithm,
+        signature: BitStringRef::from_bytes(signature)?,
     };
     Ok(signed.to_der()?)
 }
@@ -151,6 +162,9 @@ mod tests {
         let bundle = format!("0 preamble\n{EMPTY_SEQUENCE}text\r\n{EMPTY_SEQUENCE}\n\n");
         assert_eq!(decode_labeled(bundle.as_bytes(), "X").unwrap().len(), 2);
         assert!(decode_one(bundle.as_bytes(), "X").is_err());
+
+        let properties = EMPTY_SEQUENCE.replace('X', "CERTIFICATE PROPERTIES");
+        assert!(decode_one((properties + EMPTY_SEQUENCE).as_bytes(), "X").is_ok());
     }
 
     #[test]

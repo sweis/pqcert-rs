@@ -62,6 +62,14 @@ pub enum Error {
     )]
     Lifetime,
 
+    /// A Merkle Tree Certificate, CA or log is invalid.
+    #[error("Merkle tree certificate: {0}")]
+    Mtc(&'static str),
+
+    /// Reading or writing an issuance log failed.
+    #[error("issuance log: {0}")]
+    Io(#[from] std::io::Error),
+
     /// The operating system's random number generator failed.
     #[error("random number generator failed: {0}")]
     Rng(#[from] getrandom::Error),

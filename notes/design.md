@@ -27,7 +27,7 @@
 - **The CA decides usage.** Only names are copied from a request, and only DNS,
   IP, email and URI alternative names.
 - **At most 180 days.** No generated certificate, CA or end entity, is valid for
-  longer than six months. The library enforces this in one place (`generate` in
+  longer than six months. The library enforces this in one place (`encode_tbs` in
   `issue.rs`). It is an issuance policy, so verification does not apply it.
 - **Positional CLI arguments.** Required inputs are positional and appear in the
   same order everywhere: keys, duration, usage, subject, alternative names.
@@ -46,6 +46,9 @@ Stricter than the specifications require: certificatePolicies must be
 non-critical in self-signed CAs too; serial numbers must be positive; names may
 only hold PrintableString, UTF8String or IA5String values without control
 characters; clientAuth is treated as inconsistent with keyEncipherment.
+
+Merkle Tree Certificates are covered in
+[research-merkle-tree-certs.md](research-merkle-tree-certs.md).
 
 ## Third-party interoperability
 

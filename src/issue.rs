@@ -53,9 +53,19 @@ struct TbsCertificate<'a> {
     extensions: Vec<Extension>,
 }
 
+/// The parts of a certificate that the issuer decides.
+pub(crate) struct IssuerFields<'a> {
+    pub serial_number: SerialNumber,
+    pub algorithm: AlgorithmIdentifierRef<'a>,
+    pub name: Name,
+    /// Appended to the extensions that follow from the template.
+    pub extensions: Vec<Extension>,
+}
+
 /// Create a self-signed certificate.
 pub fn self_sign(key: &PrivateKey, template: &Template) -> Result<Certificate> {
-    generate(key, None, key.public_key(), template)
+    let serial = random_serial()?;
+    build(key, None, key.public_key(), template, serial, &mut SysRng)
 }
 
 /// Issue a certificate for `public_key` under the CA `issuer`.
@@ -68,6 +78,31 @@ pub fn issue(
     public_key: &PublicKey,
     template: &Template,
 ) -> Result<Certificate> {
+    if issuer.extensions().mtc_ca.is_some() {
+        return Err(Error::Mtc(
+            "a Merkle Tree CA must not sign certificates directly",
+        ));
+    }
+    check_issuer(issuer_key, issuer, template)?;
+    let serial = random_serial()?;
+    let cert = build(
+        issuer_key,
+        Some(issuer),
+        public_key,
+        template,
+        serial,
+        &mut SysRng,
+    )?;
+    check_terms(issuer, &cert)?;
+    check_issued_by(&cert, issuer, &[])?;
+    Ok(cert)
+}
+
+pub(crate) fn check_issuer(
+    issuer_key: &PrivateKey,
+    issuer: &Certificate,
+    template: &Template,
+) -> Result<()> {
     if issuer_key.public_key() != issuer.public_key() {
         return Err(Error::Key("private key does not match the CA certificate"));
     }
@@ -81,31 +116,18 @@ pub fn issue(
     if names_are_similar(&template.subject.name, issuer.subject()) {
         return Err(Error::Path("subject must differ from the issuer's subject"));
     }
-    let cert = generate(issuer_key, Some(issuer), public_key, template)?;
-    check_validity(issuer, cert.not_before())?;
-    check_validity(issuer, cert.not_after())?;
-    check_issued_by(&cert, issuer)?;
-    check_may_certify(issuer, &cert)?;
-    Ok(cert)
+    Ok(())
 }
 
-/// Every certificate we release goes through here.
-fn generate(
-    signer: &PrivateKey,
-    issuer: Option<&Certificate>,
-    public_key: &PublicKey,
-    template: &Template,
-) -> Result<Certificate> {
-    // Both ends of the period are inclusive.
-    if template.not_after.saturating_sub(template.not_before) >= MAX_LIFETIME_DAYS * 86_400 {
-        return Err(Error::Lifetime);
-    }
-    let serial = random_serial()?;
-    build(signer, issuer, public_key, template, serial, &mut SysRng)
+/// Check that `cert` stays within its issuer's validity and purposes.
+pub(crate) fn check_terms(issuer: &Certificate, cert: &Certificate) -> Result<()> {
+    check_validity(issuer, cert.not_before())?;
+    check_validity(issuer, cert.not_after())?;
+    check_may_certify(issuer, cert)
 }
 
 /// 158 random bits, always encoded as a positive 20-octet integer.
-fn random_serial() -> Result<SerialNumber> {
+pub(crate) fn random_serial() -> Result<SerialNumber> {
     let mut bytes = [0; 20];
     getrandom::fill(&mut bytes)?;
     bytes[0] = (bytes[0] & 0x7f) | 0x40;
@@ -128,18 +150,45 @@ pub(crate) fn build(
         (None, Usage::EndEntity { .. }) => Some(subject_key_id.as_slice()),
         (None, Usage::Ca { .. }) => None,
     };
+    let issuer = IssuerFields {
+        serial_number,
+        algorithm: Algorithm::MlDsa87.identifier(),
+        name: (issuer.map_or(&template.subject.name, Certificate::subject)).clone(),
+        extensions: key_id_extensions(&subject_key_id, authority_key_id)?,
+    };
+    let tbs = encode_tbs(template, public_key, issuer)?;
+    Certificate::from_der(&sign_envelope(&tbs, signer, rng)?)
+}
 
-    let mut extensions =
-        encode_subject_extensions(public_key.algorithm(), &template.subject, &template.usage)?;
-    let subject_key_id_ext = SubjectKeyIdentifier(OctetString::new(subject_key_id.as_slice())?);
-    extensions.push(encode(false, &subject_key_id_ext)?);
-    if let Some(key_id) = authority_key_id {
-        let authority_key_id_ext = AuthorityKeyIdentifier {
+pub(crate) fn key_id_extensions(
+    subject: &[u8],
+    authority: Option<&[u8]>,
+) -> Result<Vec<Extension>> {
+    let subject = SubjectKeyIdentifier(OctetString::new(subject)?);
+    let mut extensions = vec![encode(false, &subject)?];
+    if let Some(key_id) = authority {
+        let authority = AuthorityKeyIdentifier {
             key_identifier: Some(OctetString::new(key_id)?),
             ..Default::default()
         };
-        extensions.push(encode(false, &authority_key_id_ext)?);
+        extensions.push(encode(false, &authority)?);
     }
+    Ok(extensions)
+}
+
+/// Every certificate we generate is encoded here.
+pub(crate) fn encode_tbs(
+    template: &Template,
+    public_key: &PublicKey,
+    issuer: IssuerFields<'_>,
+) -> Result<Vec<u8>> {
+    // Both ends of the period are inclusive.
+    if template.not_after.saturating_sub(template.not_before) >= MAX_LIFETIME_DAYS * 86_400 {
+        return Err(Error::Lifetime);
+    }
+    let mut extensions =
+        encode_subject_extensions(public_key.algorithm(), &template.subject, &template.usage)?;
+    extensions.extend(issuer.extensions);
 
     let time = |secs| {
         DateTime::from_unix_duration(Duration::from_secs(secs))
@@ -147,11 +196,9 @@ pub(crate) fn build(
     };
     let tbs = TbsCertificate {
         version: Version::V3,
-        serial_number,
-        signature: Algorithm::MlDsa87.identifier(),
-        issuer: issuer
-            .map_or(&template.subject.name, Certificate::subject)
-            .clone(),
+        serial_number: issuer.serial_number,
+        signature: issuer.algorithm,
+        issuer: issuer.name,
         validity: Validity::new(
             time(template.not_before)?.into(),
             time(template.not_after)?.into(),
@@ -160,5 +207,5 @@ pub(crate) fn build(
         subject_public_key_info: public_key.to_spki()?,
         extensions,
     };
-    Certificate::from_der(&sign_envelope(&tbs.to_der()?, signer, rng)?)
+    Ok(tbs.to_der()?)
 }

@@ -1,5 +1,6 @@
 //! Create and validate X.509 certificates that use only CNSA 2.0 algorithms:
-//! ML-DSA-87 signatures, and ML-DSA-87 or ML-KEM-1024 subject keys.
+//! ML-DSA-87 signatures, and ML-DSA-87 or ML-KEM-1024 subject keys. The [`mtc`]
+//! module adds Merkle Tree Certificates.
 //!
 //! ```
 //! use pqcert::{Algorithm, AltName, PrivateKey, Request, Subject, Template, Usage};
@@ -41,6 +42,7 @@ mod error;
 mod extensions;
 mod issue;
 mod key;
+pub mod mtc;
 mod name;
 mod profile;
 mod request;
@@ -57,14 +59,16 @@ pub use issue::{MAX_LIFETIME_DAYS, Template, issue, self_sign};
 pub use key::{Algorithm, PrivateKey, PublicKey};
 pub use name::{AltName, Subject, parse_name};
 pub use request::{Request, requested_extensions};
-pub use verify::{MAX_CHAIN_LEN, verify_chain};
+pub use verify::{MAX_CHAIN_LEN, verify_chain, verify_chain_with_subtrees};
 
 // Re-exported because their types appear in this crate's API.
 pub use {der, x509_cert, zeroize::Zeroizing};
 
 /// The registered name of an OID, or its dotted form if unknown.
 pub fn oid_name(oid: &der::asn1::ObjectIdentifier) -> String {
-    der::oid::db::DB
-        .by_oid(oid)
-        .map_or_else(|| oid.to_string(), str::to_owned)
+    match *oid {
+        mtc::ID_ALG_MTC_PROOF => "id-alg-mtcProof".into(),
+        mtc::ID_ALG_UNSIGNED => "id-alg-unsigned".into(),
+        _ => (der::oid::db::DB.by_oid(oid)).map_or_else(|| oid.to_string(), str::to_owned),
+    }
 }

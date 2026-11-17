@@ -86,3 +86,5 @@ root	below-sub-ca,sub-ca,ca-path-len-1	ok
 root	ca-server-only	ok
 root	below-sub-ca,sub-ca,ca-server-only	ok
 root	leaf,ca-server-only	purpose is not allowed
+root	leaf-until-2050	ok
+generalized-time	generalized-time	only valid from 2049-12-31T23:59:59Z to 2050-01-01

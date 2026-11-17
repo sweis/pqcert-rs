@@ -2,7 +2,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use pqcert::{Certificate, Error, PrivateKey, PublicKey, Request, verify_chain};
+use pqcert::mtc::TrustedSubtree;
+use pqcert::{
+    Certificate, Error, PrivateKey, PublicKey, Request, verify_chain, verify_chain_with_subtrees,
+};
 
 /// 2030-01-01T00:00:00Z
 const NOW: u64 = 1_893_456_000;
@@ -49,6 +52,18 @@ fn openssl_requests() {
     for row in rows("openssl/requests.tsv") {
         let request = Request::parse(&read(&format!("openssl/{}.csr", row[0])));
         check(request, &row[1], &row[0]);
+    }
+}
+
+#[test]
+fn merkle_tree_reference_certificates() {
+    let anchors = [Certificate::parse(&read("mtc/ca.crt")).unwrap()];
+    let subtrees = TrustedSubtree::parse_all(&read("mtc/subtrees.txt")).unwrap();
+    for row in rows("mtc/certificates.tsv") {
+        let result = Certificate::parse(&read(&format!("mtc/{}.crt", row[0]))).and_then(|cert| {
+            verify_chain_with_subtrees(&[cert], &anchors, &subtrees, NOW).map(drop)
+        });
+        check(result, &row[1], &row[0]);
     }
 }
 

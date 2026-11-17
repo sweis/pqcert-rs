@@ -1,6 +1,6 @@
 # Merkle Tree Certificates (MTC)
 
-Research from November 2026. Nothing here is implemented yet.
+Research and decisions from November 2026. The code is in `src/mtc/`.
 
 ## Which draft
 
@@ -59,29 +59,33 @@ The size benefit comes only from landmark-relative certificates.
 MTCs can therefore use CNSA 2.0 keys and signatures, but should be reported as
 outside the CNSA 2.0 certificate profile.
 
-## What pqcert would need
+## Decisions
 
-| Part | Work |
-|---|---|
-| Tree | Subtree validity, hashes, inclusion proofs, covering subtrees. Generic over the hash. |
-| Formats | Trust anchor IDs, `MTCProof`, `CosignedSubtree`, log entries, CA extension |
-| Profile | Allow `id-alg-mtcProof` under an MTC CA, unsigned anchors, RELATIVE-OID names |
-| Verify | Draft section 7.2 in place of the signature check; serial ranges; trusted subtrees |
-| Issue | A persistent log. pqcert is stateless today, and signing two views of a log is a CA failure, so appends need locking and fsync. An MTC CA key must never sign a TBSCertificate. |
-| Later | Consistency proofs, external cosigners and quorums, tlog-tiles serving, ACME, TLS negotiation |
+- **plants-08 with SHA-256**, for interoperability. `tree.rs` is generic over the
+  hash so that SHA-384 can follow once it has an identifier.
+- **Opt-in by trust anchor.** The CA extension is only accepted in an unsigned
+  certificate, which can only be a trust anchor. A conventional root cannot
+  bring its relying parties under SHA-256. `Certificate::is_cnsa2` is false for
+  these certificates.
+- **Profile relaxations.** Only the signature fields change, plus what the
+  reference code omits: authorityKeyIdentifier in certificates, and
+  subjectKeyIdentifier and cRLSign in the CA certificate. We still emit all three.
+- **One entry per batch.** A standalone certificate proves a single-leaf subtree,
+  so its inclusion proof is empty and issuance needs one signature.
+- **Append, sync, then sign.** `Log::issue` validates first, calls back to store
+  the entry, and only then signs. The CLI holds an exclusive file lock. A missing
+  log is an error and is never created implicitly. A running checksum detects
+  damaged or reordered entries, but not a rollback.
+- **Landmarks expire with their last certificate.** This meets the draft's MUST
+  rules without a clock and lets the log parser recompute every landmark line.
+- **Self-issued certificates are rejected**, because they escape
+  pathLenConstraint (section 12.9).
+- **Trusted subtrees** use the line format of the reference code's policy file.
+  Other policy lines are rejected because we could not enforce them.
 
-A trust anchor ID lives under an IANA Private Enterprise Number. 32473 is
-reserved for documentation.
-
-Possible commands, in the existing positional style:
-
-```
-mtc-init     CA_KEY CA_ID DURATION LOG > ca.crt
-mtc-sign     CA_KEY CA_CERT LOG DURATION USAGE [REQUEST]    # standalone certificate
-mtc-landmark LOG > subtrees.txt                             # allocate a landmark
-mtc-compact  LOG [CERT]                                     # landmark-relative certificate
-verify       TRUSTED [CHAIN] [--subtrees FILE]
-```
+Not implemented: checkpoints, consistency proofs, external cosigners and quorums,
+extra revoked ranges, landmark and tile publishing, ACME, and TLS negotiation.
+The whole log is read and rehashed on each command.
 
 ## Test material
 
@@ -89,6 +93,8 @@ verify       TRUSTED [CHAIN] [--subtrees FILE]
 - [ietf-plants-wg/merkle-tree-certs](https://github.com/ietf-plants-wg/merkle-tree-certs)
   `demo/`: large proof vectors, and a Go generator and verifier that supports
   ML-DSA-87 cosigners, SHA-256 only, and both draft versions above.
+  Its verifier accepted pqcert's standalone and landmark-relative certificates
+  (checked by hand at 1419426), and both agree on `testdata/mtc/certificates.tsv`.
 - OpenSSL 3.6 does not know these OIDs, so it cannot serve as a reference.
 
 ## References

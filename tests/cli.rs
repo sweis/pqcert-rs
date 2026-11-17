@@ -170,3 +170,59 @@ fn key_files_are_private() {
     let metadata = std::fs::metadata(s.0.join("new.key")).unwrap();
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
 }
+
+#[test]
+fn merkle_tree_certificates() {
+    let s = Sandbox::new("mtc");
+    s.save("mtc.key", "generate-key -");
+    s.save("mtc.crt", "mtc ca mtc.key 180d 32473.1");
+    s.run("mtc new-log mtc.crt log", "").unwrap();
+    s.save("kem.key", "generate-key - ml-kem-1024");
+    s.save("kem.pub", "get-public-key kem.key");
+
+    // Concurrent issuers must get distinct indices.
+    let sign = "mtc sign mtc.key mtc.crt log 1d server-auth my.csr";
+    let certs: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8).map(|_| scope.spawn(|| s.run(sign, ""))).collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap().unwrap())
+            .collect()
+    });
+    let kem = "mtc sign-key mtc.key mtc.crt log 1d email-protection kem.pub CN=k";
+    let kem = s.run(kem, "").unwrap();
+    s.save("subtrees", "mtc landmark log");
+
+    for cert in certs.iter().chain([&kem]) {
+        s.run("verify mtc.crt", cert).unwrap();
+        let compact = s.run("mtc compact log", cert).unwrap();
+        let report = s.run("verify mtc.crt - subtrees", &compact).unwrap();
+        assert!(report.contains("cnsa2  no: Merkle tree"));
+        assert!(s.run("verify mtc.crt", &compact).is_err());
+        assert!(s.run("verify ca.crt - subtrees", &compact).is_err());
+    }
+    let sub_ca = s.save("sub.crt", "mtc sign mtc.key mtc.crt log 1d ca my.csr");
+    s.save("b.csr", "request ca.key server-auth CN=b");
+    let leaf = s.save("b.crt", "sign my.key sub.crt 1h server-auth b.csr");
+    let report = s.run("verify mtc.crt", &(leaf + &sub_ca)).unwrap();
+    assert!(report.contains("cnsa2  no: Merkle tree"));
+
+    s.save("renewed.crt", "mtc ca mtc.key 180d 32473.1");
+    s.run("verify renewed.crt", &kem).unwrap();
+
+    for (args, expected) in [
+        ("mtc ca mtc.key 181d 32473.1", "at most 180 days"),
+        ("mtc ca mtc.key 1d x", "invalid trust anchor ID"),
+        ("mtc ca kem.key 1d 1.2", "must be ML-DSA-87"),
+        ("mtc new-log mtc.crt log", "exists"),
+        ("mtc new-log ca.crt other", "not a Merkle Tree CA"),
+        ("mtc new-log mtc.crt other 0", "must not be zero"),
+        ("mtc sign mtc.key mtc.crt none 1d ca my.csr", "none"),
+        ("mtc sign ca.key ca.crt log 1d ca my.csr", "not a Merkle"),
+        ("mtc compact log ca.crt", "not in this log"),
+        ("sign mtc.key mtc.crt 1d ca my.csr", "must not sign"),
+    ] {
+        let error = s.run(args, "").unwrap_err();
+        assert!(error.contains(expected), "{args}: {error}");
+    }
+}

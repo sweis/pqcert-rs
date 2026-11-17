@@ -6,7 +6,7 @@ exclude = ["fuzz"]
 name = "pqcert"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Create and validate CNSA 2.0 (ML-DSA-87, ML-KEM-1024) X.509 certificates"
 repository = "https://github.com/sweis/pqcert-rs"
 readme = "README.md"
@@ -33,6 +33,7 @@ subtle = { version = "2", default-features = false }
 zeroize = "1"
 
 # Encoding. The x509-cert `builder` feature is off because it pulls in SHA-1.
+base64ct = { version = "1", features = ["alloc"] }
 der = { version = "0.8", features = ["derive", "oid", "pem", "std"] }
 pkcs8 = { version = "0.11", features = ["alloc"] }
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }

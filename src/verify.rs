@@ -8,12 +8,14 @@ use crate::certificate::Certificate;
 use crate::encoding::verify_envelope;
 use crate::error::{Error, Result};
 use crate::extensions::Decoded;
+use crate::mtc::{TrustedSubtree, verify_proof};
 
 /// The maximum number of certificates in a chain.
 pub const MAX_CHAIN_LEN: usize = 8;
 
-/// Verify that `chain` leads to one of the self-signed `anchors` at time `now`
-/// (seconds since the Unix epoch), and return that anchor.
+/// Verify that `chain` leads to one of `anchors` at time `now` (seconds since
+/// the Unix epoch), and return that anchor. Anchors are self-signed
+/// certificates or Merkle Tree CAs.
 ///
 /// `chain` starts with the target certificate, and each certificate is issued
 /// by the next one. The anchor itself may be included at the end.
@@ -25,6 +27,17 @@ pub fn verify_chain<'a>(
     anchors: &'a [Certificate],
     now: u64,
 ) -> Result<&'a Certificate> {
+    verify_chain_with_subtrees(chain, anchors, &[], now)
+}
+
+/// Like [`verify_chain`], but also accept landmark-relative Merkle Tree
+/// Certificates that are proven against one of the trusted `subtrees`.
+pub fn verify_chain_with_subtrees<'a>(
+    chain: &[Certificate],
+    anchors: &'a [Certificate],
+    subtrees: &[TrustedSubtree],
+    now: u64,
+) -> Result<&'a Certificate> {
     let [below_last @ .., last] = chain else {
         return Err(Error::Path("chain is empty"));
     };
@@ -33,9 +46,11 @@ pub fn verify_chain<'a>(
     }
 
     let mut result = Err(Error::Path("no trust anchor matches the issuer"));
-    for anchor in anchors.iter().filter(|a| a.subject() == last.issuer()) {
+    let is_mtc_ca = last.extensions().mtc_ca.is_some();
+    let candidates = anchors.iter();
+    for anchor in candidates.filter(|a| a.subject() == last.issuer() || (is_mtc_ca && *a == last)) {
         let path = if anchor == last { below_last } else { chain };
-        result = verify_path(path, anchor, now).map(|()| anchor);
+        result = verify_path(path, anchor, subtrees, now).map(|()| anchor);
         if result.is_ok() {
             break;
         }
@@ -44,11 +59,19 @@ pub fn verify_chain<'a>(
 }
 
 /// `path` runs from the target up to, but not including, `anchor`.
-fn verify_path(path: &[Certificate], anchor: &Certificate, now: u64) -> Result<()> {
-    if anchor.issuer() != anchor.subject() {
-        return Err(Error::Path("trust anchor is not self-signed"));
+fn verify_path(
+    path: &[Certificate],
+    anchor: &Certificate,
+    subtrees: &[TrustedSubtree],
+    now: u64,
+) -> Result<()> {
+    // The certificate of a Merkle Tree CA is unsigned.
+    if anchor.extensions().mtc_ca.is_none() {
+        if anchor.issuer() != anchor.subject() {
+            return Err(Error::Path("trust anchor is not self-signed"));
+        }
+        check_issued_by(anchor, anchor, subtrees)?;
     }
-    check_issued_by(anchor, anchor)?;
     check_validity(anchor, now)?;
     let [target, intermediates @ ..] = path else {
         return Ok(());
@@ -56,9 +79,9 @@ fn verify_path(path: &[Certificate], anchor: &Certificate, now: u64) -> Result<(
 
     check_may_certify(anchor, target)?;
     let mut issuer = anchor;
-    let mut max_path_len = None;
+    let mut max_path_len = anchor.extensions().path_len();
     for cert in intermediates.iter().rev() {
-        check_issued_by(cert, issuer)?;
+        check_issued_by(cert, issuer, subtrees)?;
         check_validity(cert, now)?;
         check_may_certify(cert, target)?;
         if cert.issuer() != cert.subject() {
@@ -73,20 +96,25 @@ fn verify_path(path: &[Certificate], anchor: &Certificate, now: u64) -> Result<(
         };
         issuer = cert;
     }
-    check_issued_by(target, issuer)?;
+    check_issued_by(target, issuer, subtrees)?;
     check_validity(target, now)
 }
 
-/// Check that the names and key identifiers chain and that the signature verifies.
-pub(crate) fn check_issued_by(cert: &Certificate, issuer: &Certificate) -> Result<()> {
+/// Check that the names and key identifiers chain and that the signature or
+/// Merkle tree proof verifies.
+pub(crate) fn check_issued_by(
+    cert: &Certificate,
+    issuer: &Certificate,
+    subtrees: &[TrustedSubtree],
+) -> Result<()> {
     if cert.issuer() != issuer.subject() {
         return Err(Error::Path("issuer name does not match"));
     }
     let authority = cert.extensions().authority_key_id();
     let key_ids_match = match (authority, issuer.extensions().subject_key_id()) {
         (Some(authority), Some(subject)) => authority == subject,
-        // Only a self-signed certificate may omit either identifier.
-        _ => cert == issuer,
+        // Only these may omit either identifier.
+        _ => cert == issuer || cert.mtc_proof().is_some(),
     };
     if !key_ids_match {
         return Err(Error::Path("key identifiers do not match"));
@@ -94,7 +122,10 @@ pub(crate) fn check_issued_by(cert: &Certificate, issuer: &Certificate) -> Resul
     if !authority_cert_matches(cert, issuer) {
         return Err(Error::Path("authority issuer and serial do not match"));
     }
-    verify_envelope(cert.as_der(), issuer.public_key())
+    match &issuer.extensions().mtc_ca {
+        Some(mtc_ca) => verify_proof(cert, issuer, &mtc_ca.value, subtrees),
+        None => verify_envelope(cert.as_der(), issuer.public_key()),
+    }
 }
 
 /// The authority key identifier may also pin the issuer's own issuer and serial.

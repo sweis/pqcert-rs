@@ -122,6 +122,13 @@ fn reproduces_openssl_certificates() {
             end_entity(&[ID_KP_EMAIL_PROTECTION]),
         ),
         (
+            "generalized-time",
+            "root",
+            None,
+            subject("CN=Root", vec![]),
+            Usage::Ca { path_len: None },
+        ),
+        (
             "self-signed-leaf",
             "leaf",
             None,
@@ -219,8 +226,8 @@ fn rejects_validly_signed_malformed_certificates() {
         (ML_DSA_87, HASH_ML_DSA_87, "is not allowed"),
         (ML_DSA_87, ML_KEM_1024, "must be ML-DSA-87"),
         // GeneralizedTime before 2050.
-        (b"\x30\x1e\x17\x0d25", b"\x30\x20\x18\x0f2025", "canonical"),
-        (b"\x17\x0d45", b"\x17\x0d24", "notBefore is after notAfter"),
+        (b"\x30\x1e\x17\x0d29", b"\x30\x20\x18\x0f2029", "canonical"),
+        (b"\x17\x0d30", b"\x17\x0d24", "notBefore is after notAfter"),
         // issuerUniqueID inserted before the extensions.
         (
             b"\xa3\x66\x30\x64",

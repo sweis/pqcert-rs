@@ -11,6 +11,7 @@ use x509_cert::ext::pkix::{KeyUsages, name::GeneralName};
 use crate::error::{Error, Result, ensure};
 use crate::extensions::{Decoded, Extensions, all_distinct};
 use crate::key::{Algorithm, SIGNATURE_LEN};
+use crate::mtc::{ID_ALG_MTC_PROOF, ID_ALG_UNSIGNED, Proof, TrustAnchorId, unsigned_issuer};
 use crate::name::{AltName, check_name};
 
 /// Extensions that restrict which paths are valid. We do not implement them,
@@ -31,19 +32,86 @@ const SIGNING_PURPOSES: [ObjectIdentifier; 4] = [
     rfc5280::ID_KP_OCSP_SIGNING,
 ];
 
+/// How a certificate is authenticated.
+enum Authentication {
+    Signature,
+    MtcProof(Proof),
+    /// Only for the trust anchor certificate of a Merkle Tree CA.
+    Unsigned,
+}
+
 /// Check everything about a certificate that does not depend on its issuer or
-/// the current time.
+/// the current time. Returns the proof of a Merkle Tree Certificate.
 pub(crate) fn check(
     cert: &x509_cert::Certificate,
     algorithm: Algorithm,
     extensions: &Extensions,
-) -> Result<()> {
-    check_base_fields(cert)?;
+) -> Result<Option<Proof>> {
+    ensure(
+        cert.tbs_certificate().version() == Version::V3,
+        "version must be 3",
+    )?;
+    let authentication = check_signature_fields(cert, extensions)?;
+    check_base_fields(cert, &authentication)?;
     check_common_extensions(cert, extensions)?;
     if extensions.is_ca() {
-        check_ca(cert, algorithm, extensions)
+        check_ca(cert, algorithm, extensions, &authentication)?;
     } else {
-        check_end_entity(algorithm, extensions)
+        check_end_entity(algorithm, extensions, &authentication)?;
+    }
+    Ok(match authentication {
+        Authentication::MtcProof(proof) => Some(proof),
+        _ => None,
+    })
+}
+
+/// Sections 6.1 and 6.2, or the equivalent rules for Merkle Tree Certificates.
+fn check_signature_fields(
+    cert: &x509_cert::Certificate,
+    extensions: &Extensions,
+) -> Result<Authentication> {
+    let tbs = cert.tbs_certificate();
+    let (algorithm, signature) = (cert.signature_algorithm(), cert.signature().as_bytes());
+    let check_identifiers = || {
+        ensure(
+            algorithm.parameters.is_none() && algorithm == tbs.signature(),
+            "signature algorithms must match and have no parameters",
+        )
+    };
+    match (algorithm.oid, &extensions.mtc_ca) {
+        (ID_ALG_UNSIGNED, Some(mtc_ca)) => {
+            check_identifiers()?;
+            ensure(signature == Some(&[]), "signature must be empty")?;
+            ensure(
+                mtc_ca.critical && extensions.is_ca(),
+                "the Merkle Tree CA extension must be critical and in a CA certificate",
+            )?;
+            mtc_ca.value.check()?;
+            TrustAnchorId::from_name(tbs.subject())?;
+            Ok(Authentication::Unsigned)
+        }
+        // A conventional CA must not be able to opt its relying parties into SHA-256.
+        (_, Some(_)) => Err(Error::Mtc("a Merkle Tree CA certificate must be unsigned")),
+        (ID_ALG_MTC_PROOF, None) => {
+            check_identifiers()?;
+            TrustAnchorId::from_name(tbs.issuer())?;
+            // Self-issued CAs would escape pathLenConstraint (MTC draft section 12.9).
+            ensure(
+                tbs.issuer() != tbs.subject(),
+                "a Merkle Tree Certificate must not be self-issued",
+            )?;
+            let signature = signature.ok_or(Error::Mtc("proof is not a whole number of bytes"))?;
+            Proof::decode(tbs, signature).map(Authentication::MtcProof)
+        }
+        (_, None) => {
+            Algorithm::require_signature(algorithm.owned_to_ref())?;
+            Algorithm::require_signature(tbs.signature().owned_to_ref())?;
+            ensure(
+                signature.map(<[u8]>::len) == Some(SIGNATURE_LEN),
+                "signature has the wrong length",
+            )?;
+            Ok(Authentication::Signature)
+        }
     }
 }
 
@@ -56,17 +124,9 @@ fn claims_self_signed(cert: &x509_cert::Certificate, extensions: &Extensions) ->
         && (authority.is_none() || authority == extensions.subject_key_id())
 }
 
-/// Section 6 and RFC 5280 section 4.1.
-fn check_base_fields(cert: &x509_cert::Certificate) -> Result<()> {
+/// RFC 5280 section 4.1.
+fn check_base_fields(cert: &x509_cert::Certificate, authentication: &Authentication) -> Result<()> {
     let tbs = cert.tbs_certificate();
-    ensure(tbs.version() == Version::V3, "version must be 3")?;
-    Algorithm::require_signature(cert.signature_algorithm().owned_to_ref())?;
-    Algorithm::require_signature(tbs.signature().owned_to_ref())?;
-    ensure(
-        cert.signature().as_bytes().map(<[u8]>::len) == Some(SIGNATURE_LEN),
-        "signature has the wrong length",
-    )?;
-
     let serial = tbs.serial_number().as_bytes();
     ensure(
         serial.first().is_some_and(|&byte| byte < 0x80) && serial != [0],
@@ -80,7 +140,9 @@ fn check_base_fields(cert: &x509_cert::Certificate) -> Result<()> {
         "notBefore is after notAfter",
     )?;
     ensure(!tbs.issuer().is_empty(), "issuer must not be empty")?;
-    check_name(tbs.issuer())?;
+    if !matches!(authentication, Authentication::Unsigned) || *tbs.issuer() != unsigned_issuer()? {
+        check_name(tbs.issuer())?;
+    }
     check_name(tbs.subject())?;
     ensure(
         tbs.issuer_unique_id().is_none() && tbs.subject_unique_id().is_none(),
@@ -150,6 +212,7 @@ fn check_ca(
     cert: &x509_cert::Certificate,
     algorithm: Algorithm,
     extensions: &Extensions,
+    authentication: &Authentication,
 ) -> Result<()> {
     ensure(
         algorithm == Algorithm::MlDsa87,
@@ -163,6 +226,11 @@ fn check_ca(
         is_critical(&extensions.basic_constraints),
         "basicConstraints must be critical in a CA certificate",
     )?;
+    if matches!(authentication, Authentication::Unsigned) {
+        // MTC draft section 5.5 only requires keyCertSign.
+        let optional = KeyUsages::CRLSign | KeyUsages::DigitalSignature | KeyUsages::NonRepudiation;
+        return check_key_usage(extensions, KeyUsages::KeyCertSign.into(), optional);
+    }
     ensure(
         extensions.subject_key_id.is_some(),
         "a CA certificate must have a subjectKeyIdentifier",
@@ -178,17 +246,21 @@ fn check_ca(
             "a self-signed CA certificate must not have a pathLenConstraint",
         )
     } else {
-        require_authority_key_id(extensions)
+        require_authority_key_id(extensions, authentication)
     }
 }
 
 /// Section 7.3.
-fn check_end_entity(algorithm: Algorithm, extensions: &Extensions) -> Result<()> {
+fn check_end_entity(
+    algorithm: Algorithm,
+    extensions: &Extensions,
+    authentication: &Authentication,
+) -> Result<()> {
     ensure(
         extensions.path_len().is_none(),
         "pathLenConstraint is only allowed in CA certificates",
     )?;
-    require_authority_key_id(extensions)?;
+    require_authority_key_id(extensions, authentication)?;
     let (required, optional) = match algorithm {
         Algorithm::MlDsa87 => (
             KeyUsages::DigitalSignature,
@@ -211,9 +283,14 @@ fn check_end_entity(algorithm: Algorithm, extensions: &Extensions) -> Result<()>
     )
 }
 
-fn require_authority_key_id(extensions: &Extensions) -> Result<()> {
+/// The issuer name of a Merkle Tree Certificate already identifies the key.
+fn require_authority_key_id(
+    extensions: &Extensions,
+    authentication: &Authentication,
+) -> Result<()> {
     ensure(
-        extensions.authority_key_id.is_some(),
+        extensions.authority_key_id.is_some()
+            || matches!(authentication, Authentication::MtcProof(_)),
         "authorityKeyIdentifier must be present",
     )
 }

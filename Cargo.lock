@@ -363,6 +363,7 @@ name = "pqcert"
 version = "0.1.0"
 dependencies = [
  "anstream",
+ "base64ct",
  "clap",
  "der",
  "getrandom",
