@@ -4,7 +4,8 @@ use std::sync::LazyLock;
 use libfuzzer_sys::{arbitrary, fuzz_target};
 use pqcert::der::asn1::ObjectIdentifier;
 use pqcert::{
-    AltName, PrivateKey, Request, Subject, Template, Usage, parse_name, self_sign, verify_chain,
+    AltName, MAX_LIFETIME_DAYS, PrivateKey, Request, Subject, Template, Usage, parse_name,
+    self_sign, verify_chain,
 };
 
 static KEY: LazyLock<PrivateKey> =
@@ -19,7 +20,7 @@ struct Input<'a> {
     purposes: Option<Vec<u8>>,
     path_len: Option<u8>,
     not_before: u64,
-    not_after: u64,
+    seconds: i32,
 }
 
 // Whatever the generators produce must be accepted by the verifiers and must
@@ -44,16 +45,18 @@ fuzz_target!(|input: Input<'_>| {
             },
         },
         not_before: input.not_before,
-        not_after: input.not_after,
+        not_after: (input.not_before)
+            .saturating_add_signed(i64::from(input.seconds) % (365 * 86_400)),
     };
 
     if let Ok(request) = Request::new(&KEY, &template.subject, &template.usage) {
-        assert_eq!(request.subject().unwrap(), template.subject);
+        assert_eq!(*request.subject(), template.subject);
     }
     if let Ok(cert) = self_sign(&KEY, &template) {
         assert_eq!(*cert.subject(), template.subject.name);
         assert_eq!(cert.not_before(), template.not_before);
         assert_eq!(cert.not_after(), template.not_after);
+        assert!(cert.not_after() - cert.not_before() < MAX_LIFETIME_DAYS * 86_400);
         let chain = [cert];
         verify_chain(&chain, &chain, template.not_after).unwrap();
     }

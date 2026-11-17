@@ -24,16 +24,16 @@ cargo install --path .
 
 ```sh
 # Create a root CA
-pqcert generate-key -o ca.key
-pqcert self-sign ca.key 10y --subject "CN=Example Root,O=Example,C=US" --ca > ca.crt
+pqcert generate-key ca.key
+pqcert self-sign ca.key 180d ca "CN=Example Root,O=Example,C=US" > ca.crt
 
 # Request a certificate
-pqcert generate-key -o my.key
-pqcert request my.key --subject CN=example.com --dns example.com > my.csr
+pqcert generate-key my.key
+pqcert request my.key server-auth CN=example.com dns:example.com > my.csr
 
 # Review the request and issue the certificate
 pqcert inspect my.csr
-pqcert sign ca.key ca.crt 90d my.csr --eku server-auth > my.crt
+pqcert sign ca.key ca.crt 90d server-auth my.csr > my.crt
 
 # Verify it
 pqcert verify ca.crt my.crt
@@ -64,45 +64,156 @@ OK
 
 | Command | Purpose |
 |---|---|
-| `generate-key [-a ALG] [-o FILE]` | Generate a private key. `-o` creates the file with mode 0600. |
+| `generate-key KEY [ALGORITHM]` | Write a new private key to a new file with mode 0600. |
 | `get-public-key KEY` | Print the public key. |
-| `self-sign KEY DURATION` | Create a self-signed certificate. |
-| `request KEY` | Create a PKCS #10 request. |
-| `sign CA_KEY CA_CERT DURATION [REQUEST]` | Issue a certificate. |
+| `self-sign KEY DURATION USAGE SUBJECT [ALT_NAME...]` | Create a self-signed certificate. |
+| `request KEY USAGE SUBJECT [ALT_NAME...]` | Create a PKCS #10 request. |
+| `sign CA_KEY CA_CERT DURATION USAGE [REQUEST]` | Issue a certificate for a request. |
+| `sign-key CA_KEY CA_CERT DURATION USAGE PUBLIC_KEY SUBJECT [ALT_NAME...]` | Issue a certificate for an ML-KEM public key. |
 | `verify TRUSTED [CHAIN] [--at TIME] [--json]` | Validate a chain. Exits with 1 on failure. |
 | `inspect [FILE] [--json]` | Show certificates, requests or public keys, and why they do not conform. Does not check certificate signatures. |
 
+| Argument | Values |
+|---|---|
+| `ALGORITHM` | `ml-dsa-87` (default) or `ml-kem-1024` |
+| `DURATION` | A number of seconds, hours or days, such as `600s`, `12h` or `90d`. At most `180d`. |
+| `USAGE` | `ca`; `ca:N` to allow at most N CAs below it; or a comma-separated list of `server-auth`, `client-auth`, `code-signing`, `email-protection`, `time-stamping`, `ocsp-signing` or dotted OIDs |
+| `SUBJECT` | A distinguished name, such as `CN=example.com,O=Example,C=US` |
+| `ALT_NAME` | `dns:NAME`, `ip:ADDRESS`, `email:ADDRESS` or `uri:URI` |
+
 Inputs may be PEM or DER. `-` means stdin, which is the default for the last
 argument of `sign`, `verify` and `inspect`. Output is PEM on stdout.
+`generate-key -` writes the key to stdout.
 
-`self-sign`, `request` and `sign` take these options:
+`sign` copies the subject and alternative names from the request and nothing
+else. The usage is always the one that the CA operator passes.
 
-- Subject: `--subject`, and repeatable `--dns`, `--ip`, `--email`, `--uri`
-- Usage: `--ca [--path-len N]`, or repeatable `--eku` with `server-auth`,
-  `client-auth`, `code-signing`, `email-protection`, `time-stamping`,
-  `ocsp-signing` or a dotted OID
+### Certificate lifetimes
 
-`sign` copies the subject and alternative names from the request, unless any
-subject option is given, in which case it uses only the options. It never copies
-anything else: the CA operator must pass `--ca` or `--eku`.
+pqcert never generates a certificate that is valid for more than 180 days. This
+includes root CAs, and a certificate cannot outlast its issuer. To renew a root
+that pqcert made, run `self-sign` again with the same key and subject:
+certificates issued under the old one verify under the new one. `verify` accepts
+longer-lived certificates made by other tools.
+
+## Examples by certificate type
+
+| Type | Key | Command | Usage | keyUsage |
+|---|---|---|---|---|
+| Root CA | ML-DSA-87 | `self-sign` | `ca` | keyCertSign, cRLSign |
+| Intermediate CA | ML-DSA-87 | `sign` | `ca` or `ca:N` | keyCertSign, cRLSign |
+| TLS server or client | ML-DSA-87 | `sign` | `server-auth`, `client-auth` | digitalSignature |
+| Code signing | ML-DSA-87 | `sign` | `code-signing` | digitalSignature |
+| S/MIME signing | ML-DSA-87 | `sign` | `email-protection` | digitalSignature |
+| S/MIME encryption | ML-KEM-1024 | `sign-key` | `email-protection` | keyEncipherment |
+| Time stamping | ML-DSA-87 | `sign` | `time-stamping` | digitalSignature |
+| OCSP responder | ML-DSA-87 | `sign` | `ocsp-signing` | digitalSignature |
+| Self-signed end entity | ML-DSA-87 | `self-sign` | any purpose | digitalSignature |
+
+The examples build on each other. Run them in order in an empty directory.
+
+### Root CA
 
 ```sh
-# Self-signed end-entity certificate
-pqcert self-sign my.key 30d --subject CN=localhost --dns localhost --eku server-auth > self.crt
-pqcert verify self.crt self.crt
-
-# Intermediate CA. Chains list the target first.
-pqcert generate-key -o sub.key
-pqcert request sub.key --subject "CN=Example CA" --ca |
-  pqcert sign ca.key ca.crt 1y --ca --path-len 0 > sub.crt
-pqcert sign sub.key sub.crt 90d my.csr --eku server-auth | cat - sub.crt | pqcert verify ca.crt
-
-# ML-KEM keys cannot sign a request, so the CA certifies the public key directly
-# and must establish proof of possession some other way.
-pqcert generate-key -a ml-kem-1024 -o kem.key
-pqcert get-public-key kem.key |
-  pqcert sign ca.key ca.crt 90d --email a@example.com --eku email-protection > kem.crt
+pqcert generate-key root.key
+pqcert self-sign root.key 180d ca "CN=Example Root,O=Example,C=US" > root.crt
 ```
+
+### Intermediate CA
+
+`ca:0` means that this CA can only issue end-entity certificates.
+
+```sh
+pqcert generate-key issuer.key
+pqcert request issuer.key ca:0 "CN=Example Issuing CA,O=Example,C=US" > issuer.csr
+pqcert sign root.key root.crt 90d ca:0 issuer.csr > issuer.crt
+```
+
+### TLS server
+
+Chains list the target first, followed by its issuers.
+
+```sh
+pqcert generate-key server.key
+pqcert request server.key server-auth CN=example.com \
+  dns:example.com "dns:*.example.com" ip:192.0.2.1 > server.csr
+pqcert sign issuer.key issuer.crt 30d server-auth server.csr > server.crt
+
+cat server.crt issuer.crt > server-chain.pem
+pqcert verify root.crt server-chain.pem
+```
+
+### TLS client, or a workload that is both client and server
+
+```sh
+pqcert generate-key client.key
+pqcert request client.key client-auth CN=alice email:alice@example.com |
+  pqcert sign issuer.key issuer.crt 7d client-auth > client.crt
+
+pqcert generate-key workload.key
+pqcert request workload.key server-auth,client-auth CN=payments \
+  uri:spiffe://example.com/payments |
+  pqcert sign issuer.key issuer.crt 12h server-auth,client-auth > workload.crt
+```
+
+### Code signing
+
+```sh
+pqcert generate-key code.key
+pqcert request code.key code-signing "CN=Release Signing,O=Example,C=US" |
+  pqcert sign issuer.key issuer.crt 30d code-signing > code.crt
+```
+
+### S/MIME signing and encryption
+
+Signing uses an ML-DSA key and encryption uses an ML-KEM key. ML-KEM keys cannot
+sign a request, so the CA certifies the public key directly and must establish
+proof of possession some other way.
+
+```sh
+pqcert generate-key mail-sign.key
+pqcert request mail-sign.key email-protection CN=Alice email:alice@example.com |
+  pqcert sign issuer.key issuer.crt 60d email-protection > mail-sign.crt
+
+pqcert generate-key mail-encrypt.key ml-kem-1024
+pqcert get-public-key mail-encrypt.key > mail-encrypt.pub
+pqcert sign-key issuer.key issuer.crt 60d email-protection mail-encrypt.pub \
+  CN=Alice email:alice@example.com > mail-encrypt.crt
+```
+
+### Time stamping authority and OCSP responder
+
+`time-stamping` cannot be combined with other purposes.
+
+```sh
+pqcert generate-key tsa.key
+pqcert request tsa.key time-stamping "CN=Example TSA" |
+  pqcert sign issuer.key issuer.crt 60d time-stamping > tsa.crt
+
+pqcert generate-key ocsp.key
+pqcert request ocsp.key ocsp-signing "CN=Example OCSP" |
+  pqcert sign issuer.key issuer.crt 7d ocsp-signing > ocsp.crt
+```
+
+### Custom purpose
+
+Any extended key usage can be given as a dotted OID.
+
+```sh
+pqcert generate-key device.key
+pqcert request device.key 1.3.6.1.4.1.32473.1 CN=device-0042 |
+  pqcert sign issuer.key issuer.crt 30d 1.3.6.1.4.1.32473.1 > device.crt
+```
+
+### Self-signed end entity
+
+```sh
+pqcert generate-key dev.key
+pqcert self-sign dev.key 30d server-auth CN=localhost dns:localhost ip:127.0.0.1 > dev.crt
+pqcert verify dev.crt dev.crt
+```
+
+## Library
 
 See `src/lib.rs` for the library API. Use `default-features = false` to skip the
 CLI's dependencies.

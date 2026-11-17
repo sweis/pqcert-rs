@@ -55,6 +55,13 @@ pub enum Error {
         not_after: der::DateTime,
     },
 
+    /// The requested validity period exceeds [`crate::MAX_LIFETIME_DAYS`].
+    #[error(
+        "certificates may be valid for at most {} days",
+        crate::MAX_LIFETIME_DAYS
+    )]
+    Lifetime,
+
     /// The operating system's random number generator failed.
     #[error("random number generator failed: {0}")]
     Rng(#[from] getrandom::Error),

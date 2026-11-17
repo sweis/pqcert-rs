@@ -19,7 +19,11 @@ use crate::error::{Error, Result};
 use crate::extensions::{Usage, encode, encode_subject_extensions};
 use crate::key::{Algorithm, PrivateKey, PublicKey};
 use crate::name::{Subject, names_are_similar};
-use crate::verify::{check_issued_by, check_may_certify};
+use crate::verify::{check_issued_by, check_may_certify, check_validity};
+
+/// The longest validity period we generate, for CAs as well as end entities.
+/// Six calendar months last at least 181 days, so this never exceeds them.
+pub const MAX_LIFETIME_DAYS: u64 = 180;
 
 /// What to put in a new certificate.
 #[derive(Clone, Debug)]
@@ -51,8 +55,7 @@ struct TbsCertificate<'a> {
 
 /// Create a self-signed certificate.
 pub fn self_sign(key: &PrivateKey, template: &Template) -> Result<Certificate> {
-    let serial = random_serial()?;
-    build(key, None, key.public_key(), template, serial, &mut SysRng)
+    generate(key, None, key.public_key(), template)
 }
 
 /// Issue a certificate for `public_key` under the CA `issuer`.
@@ -71,9 +74,6 @@ pub fn issue(
     if !issuer.extensions().is_ca() {
         return Err(Error::Path("issuer is not a CA"));
     }
-    if template.not_before < issuer.not_before() || template.not_after > issuer.not_after() {
-        return Err(Error::Path("validity extends beyond the issuer's validity"));
-    }
     if matches!(template.usage, Usage::Ca { .. }) && issuer.extensions().path_len() == Some(0) {
         return Err(Error::Path("issuer may not issue CA certificates"));
     }
@@ -81,18 +81,27 @@ pub fn issue(
     if names_are_similar(&template.subject.name, issuer.subject()) {
         return Err(Error::Path("subject must differ from the issuer's subject"));
     }
-    let serial = random_serial()?;
-    let cert = build(
-        issuer_key,
-        Some(issuer),
-        public_key,
-        template,
-        serial,
-        &mut SysRng,
-    )?;
+    let cert = generate(issuer_key, Some(issuer), public_key, template)?;
+    check_validity(issuer, cert.not_before())?;
+    check_validity(issuer, cert.not_after())?;
     check_issued_by(&cert, issuer)?;
     check_may_certify(issuer, &cert)?;
     Ok(cert)
+}
+
+/// Every certificate we release goes through here.
+fn generate(
+    signer: &PrivateKey,
+    issuer: Option<&Certificate>,
+    public_key: &PublicKey,
+    template: &Template,
+) -> Result<Certificate> {
+    // Both ends of the period are inclusive.
+    if template.not_after.saturating_sub(template.not_before) >= MAX_LIFETIME_DAYS * 86_400 {
+        return Err(Error::Lifetime);
+    }
+    let serial = random_serial()?;
+    build(signer, issuer, public_key, template, serial, &mut SysRng)
 }
 
 /// 158 random bits, always encoded as a positive 20-octet integer.

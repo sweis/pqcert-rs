@@ -17,13 +17,10 @@ impl Sandbox {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sandbox = Self(dir);
-        sandbox.save("ca.key", "generate-key");
-        sandbox.save("ca.crt", "self-sign ca.key 10y --subject CN=Root --ca");
-        sandbox.save("my.key", "generate-key");
-        sandbox.save(
-            "my.csr",
-            "request my.key --subject CN=a --dns a.example --ca",
-        );
+        sandbox.save("ca.key", "generate-key -");
+        sandbox.save("ca.crt", "self-sign ca.key 180d ca CN=Root");
+        sandbox.save("my.key", "generate-key -");
+        sandbox.save("my.csr", "request my.key ca CN=a dns:a.example ip:::1");
         sandbox
     }
 
@@ -57,10 +54,10 @@ impl Sandbox {
 #[test]
 fn issues_and_verifies_a_chain() {
     let s = Sandbox::new("chain");
-    let sub_ca = s.save("sub.crt", "sign ca.key ca.crt 1y my.csr --ca --path-len 0");
-    s.save("kem.key", "generate-key -a ml-kem-1024");
+    let sub_ca = s.save("sub.crt", "sign ca.key ca.crt 90d ca:0 my.csr");
+    s.save("kem.key", "generate-key - ml-kem-1024");
     let public_key = s.save("kem.pub", "get-public-key kem.key");
-    let sign = "sign my.key sub.crt 90d --email a@b.example --eku email-protection";
+    let sign = "sign-key my.key sub.crt 30d email-protection - CN=b email:a@b.example";
     let leaf = s.run(sign, &public_key).unwrap();
 
     let report = s.run("verify ca.crt", &(leaf.clone() + &sub_ca)).unwrap();
@@ -75,27 +72,30 @@ fn issues_and_verifies_a_chain() {
 }
 
 #[test]
-fn the_ca_chooses_the_usage_and_may_replace_the_subject() {
+fn the_ca_chooses_the_usage() {
     let s = Sandbox::new("usage");
-    s.save("a.crt", "sign ca.key ca.crt 1d my.csr --eku server-auth");
+    s.save("a.crt", "sign ca.key ca.crt 1d server-auth,1.2.3 my.csr");
     let report = s.run("verify ca.crt a.crt --json", "").unwrap();
-    assert!(report.contains(r#""ca": false"#) && report.contains("dns:a.example"));
+    for expected in [r#""ca": false"#, "dns:a.example", "ip:::1", "1.2.3"] {
+        assert!(report.contains(expected), "{expected}");
+    }
+}
 
-    s.save("b.crt", "sign ca.key ca.crt 1d my.csr --eku 1.2.3 --ip ::1");
-    let report = s.run("verify ca.crt b.crt --json", "").unwrap();
-    assert!(report.contains(r#""subject": """#) && !report.contains("a.example"));
-
-    let nameless = include_str!("../testdata/openssl/no-names.csr");
-    let sign = "sign ca.key ca.crt 1d --eku server-auth";
-    assert!(s.run(sign, nameless).is_err());
-    s.run(&format!("{sign} --dns b.example"), nameless).unwrap();
+#[test]
+fn a_renewed_root_verifies_existing_certificates() {
+    let s = Sandbox::new("renewal");
+    s.save("a.crt", "sign ca.key ca.crt 1d server-auth my.csr");
+    s.save("renewed.crt", "self-sign ca.key 180d ca CN=Root");
+    s.run("verify renewed.crt a.crt", "").unwrap();
 }
 
 #[test]
 fn self_signed_end_entity() {
     let s = Sandbox::new("self");
-    let args = "self-sign my.key 1d --subject CN=a --dns localhost --eku server-auth";
-    s.save("my.crt", args);
+    s.save(
+        "my.crt",
+        "self-sign my.key 1d server-auth CN=a dns:localhost",
+    );
     s.run("verify my.crt my.crt", "").unwrap();
     assert!(s.run("verify ca.crt my.crt", "").is_err());
 }
@@ -103,75 +103,44 @@ fn self_signed_end_entity() {
 #[test]
 fn rejects_bad_usage() {
     let s = Sandbox::new("errors");
-    s.save("kem.key", "generate-key -a ml-kem-1024");
+    s.save("kem.key", "generate-key - ml-kem-1024");
     s.save("kem.pub", "get-public-key kem.key");
     s.save("my.pub", "get-public-key my.key");
-    s.save("my.crt", "sign ca.key ca.crt 1d my.csr --eku server-auth");
-    s.save("sub.crt", "sign ca.key ca.crt 1d my.csr --ca --path-len 0");
+    s.save("my.crt", "sign ca.key ca.crt 1d server-auth my.csr");
+    s.save("sub.crt", "sign ca.key ca.crt 1d ca:0 my.csr");
+    s.save("root.csr", "request my.key ca CN=root");
     let cases = [
-        ("generate-key -a ml-dsa-65", "ml-dsa-87 or ml-kem-1024"),
-        ("generate-key -o ca.key", "exists"),
+        ("generate-key - ml-dsa-65", "ml-dsa-87 or ml-kem-1024"),
+        ("generate-key ca.key", "exists"),
+        ("generate-key ml-kem-1024", "file name comes before"),
+        ("sign ca.key ca.crt 181d ca my.csr", "at most 180 days"),
+        ("request my.key 1.2.3,1.2.3 CN=a", "duplicate"),
+        ("request my.key 2.5.29.37.0 CN=a", "anyExtended"),
         ("get-public-key ca.crt", "expected PEM label"),
-        ("self-sign ca.key 1d --ca", "--subject is required"),
-        ("self-sign ca.key 1d --subject CN=a", "--ca or --eku"),
-        ("self-sign ca.key 0s --subject CN=a --ca", "positive number"),
-        ("self-sign ca.key 9999y --subject CN=a --ca", "year 9999"),
-        (
-            "self-sign ca.key 1d --subject CN=a --ca --path-len 1",
-            "pathLen",
-        ),
-        (
-            "self-sign kem.key 1d --subject CN=a --eku server-auth",
-            "cannot sign",
-        ),
-        ("request kem.key --subject CN=a", "cannot sign"),
-        ("request my.key", "subject is required"),
-        ("request my.key --dns a_b", "invalid DNS name"),
-        ("sign ca.key ca.crt 1d my.csr", "--ca or --eku"),
-        (
-            "sign ca.key ca.crt 1d my.csr --ca --eku server-auth",
-            "cannot be used",
-        ),
-        (
-            "sign ca.key ca.crt 1d my.csr --eku 2.5.29.37.0",
-            "anyExtendedKeyUsage",
-        ),
-        ("sign ca.key ca.crt 11y my.csr --ca", "beyond the issuer's"),
-        (
-            "sign ca.key ca.crt 1d my.csr --ca --subject CN=Root",
-            "must differ",
-        ),
-        ("sign my.key ca.crt 1d my.csr --ca", "does not match"),
-        ("sign my.key my.crt 1h my.csr --ca", "not a CA"),
-        (
-            "sign my.key sub.crt 1h my.csr --ca --subject CN=b",
-            "may not issue CA",
-        ),
-        (
-            "sign ca.key ca.crt 1d my.pub --ca --subject CN=a",
-            "prove possession",
-        ),
-        (
-            "sign ca.key ca.crt 1d kem.pub --eku server-auth",
-            "subject is required",
-        ),
-        (
-            "sign ca.key ca.crt 1d kem.pub --ca --subject CN=a",
-            "must be ML-DSA-87",
-        ),
-        (
-            "sign ca.key ca.crt 1d my.csr --ca --subject CN=root",
-            "must differ",
-        ),
-        (
-            "sign ca.key ca.crt 1d my.csr --eku server-auth --subject=",
-            "empty subject",
-        ),
-        (
-            "request my.key --dns a --eku time-stamping --eku 1.2.3",
-            "only purpose",
-        ),
-        ("sign - ca.crt 1d --ca", "only one input"),
+        ("self-sign ca.key 1d ca", "<SUBJECT>"),
+        ("self-sign ca.key 1d ca ", "invalid name"),
+        ("self-sign ca.key 1d CN=a", "invalid value 'CN=a'"),
+        ("self-sign ca.key 0s ca CN=a", "positive number"),
+        ("self-sign ca.key 181d ca CN=a", "at most 180 days"),
+        ("self-sign ca.key 15552001s ca CN=a", "at most 180 days"),
+        ("self-sign ca.key 1d ca:1 CN=a", "pathLen"),
+        ("self-sign kem.key 1d server-auth CN=a", "cannot sign"),
+        ("request kem.key server-auth CN=a", "cannot sign"),
+        ("request my.key ca CN=a a.example", "expected dns:"),
+        ("request my.key ca CN=a dns:a_b", "invalid DNS name"),
+        ("request my.key time-stamping,1.2.3 CN=a", "only purpose"),
+        ("sign ca.key ca.crt 1d my.csr", "invalid value 'my.csr'"),
+        ("sign ca.key ca.crt 1d 2.5.29.37.0 my.csr", "anyExtended"),
+        ("sign ca.key ca.crt 1d ca root.csr", "must differ"),
+        ("sign ca.key ca.crt 1d ca kem.pub", "expected PEM label"),
+        ("sign my.key ca.crt 1d ca my.csr", "does not match"),
+        ("sign my.key my.crt 1h ca my.csr", "not a CA"),
+        ("sign my.key sub.crt 1h ca root.csr", "may not issue CA"),
+        ("sign my.key sub.crt 2d 1.2.3 root.csr", "only valid from"),
+        ("sign - ca.crt 1d ca", "only one input"),
+        ("sign-key ca.key ca.crt 1d ca my.pub CN=a", "possession"),
+        ("sign-key ca.key ca.crt 1d ca kem.pub CN=a", "ML-DSA-87"),
+        ("sign-key ca.key ca.crt 1d 1.2.3 kem.pub", "<SUBJECT>"),
         ("verify -", "only one input"),
         ("verify missing.crt my.crt", "missing.crt"),
         ("inspect ca.key", "not a certificate"),
@@ -197,7 +166,7 @@ fn inspect_explains_nonconforming_input() {
 fn key_files_are_private() {
     use std::os::unix::fs::PermissionsExt as _;
     let s = Sandbox::new("permissions");
-    assert_eq!(s.run("generate-key -o new.key", "").unwrap(), "");
+    assert_eq!(s.run("generate-key new.key", "").unwrap(), "");
     let metadata = std::fs::metadata(s.0.join("new.key")).unwrap();
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
 }

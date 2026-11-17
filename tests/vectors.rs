@@ -48,7 +48,7 @@ fn openssl_certificates() {
 fn openssl_requests() {
     for row in rows("openssl/requests.tsv") {
         let request = Request::parse(&read(&format!("openssl/{}.csr", row[0])));
-        check(request.and_then(|r| r.subject()), &row[1], &row[0]);
+        check(request, &row[1], &row[0]);
     }
 }
 

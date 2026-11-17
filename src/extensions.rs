@@ -156,6 +156,14 @@ pub(crate) fn encode_subject_extensions(
             };
             extensions.push(encode(true, &KeyUsage(key_usage.into()))?);
             if !purposes.is_empty() {
+                ensure(
+                    all_distinct(purposes.iter().copied()),
+                    "duplicate extended key usage",
+                )?;
+                ensure(
+                    !purposes.contains(&rfc5280::ANY_EXTENDED_KEY_USAGE),
+                    "anyExtendedKeyUsage must not be asserted",
+                )?;
                 // RFC 3161 section 2.3: time stamping is critical and stands alone.
                 let critical = purposes.contains(&rfc5280::ID_KP_TIME_STAMPING);
                 ensure(

@@ -127,7 +127,7 @@ pub(crate) fn check_may_certify(ca: &Certificate, target: &Certificate) -> Resul
     }
 }
 
-fn check_validity(cert: &Certificate, now: u64) -> Result<()> {
+pub(crate) fn check_validity(cert: &Certificate, now: u64) -> Result<()> {
     if (cert.not_before()..=cert.not_after()).contains(&now) {
         return Ok(());
     }

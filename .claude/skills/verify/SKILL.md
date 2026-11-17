@@ -11,8 +11,9 @@ The surface is the `pqcert` CLI. `cargo build` puts it at `target/debug/pqcert`.
 2. Run `make interop`, which drives the CLI against OpenSSL, including a TLS handshake.
 3. Probe failures. Each must exit with 1 or 2 and a one-line error:
    - Flip a byte in a DER certificate or request.
-   - `--subject 'CN=a\'`, `--subject ''`, `--uri https://`, duration `90` or `9999y`.
-   - `sign --ca` with the CA's own name in different case.
+   - Subject `'CN=a\'` or `''`, alternative name `uri:https://` or `example.com`.
+   - Duration `90`, `6m` or `181d`, and a duration that outlasts the CA.
+   - `sign` a request for the CA's own name in different case.
    - Random bytes, empty input and input over 1 MiB to `inspect`.
    - RSA, ML-DSA-65, ML-KEM-768, encrypted and `priv-only` keys from OpenSSL.
 4. `inspect` a request whose subject has escape sequences. They must be printed escaped.

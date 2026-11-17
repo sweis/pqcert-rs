@@ -115,7 +115,10 @@ fn reproduces_openssl_certificates() {
             "kem",
             "kem",
             Some("ca"),
-            subject("", email),
+            Subject {
+                alt_names: email,
+                ..Default::default()
+            },
             end_entity(&[ID_KP_EMAIL_PROTECTION]),
         ),
         (
@@ -153,7 +156,34 @@ fn reproduces_openssl_request() {
     let actual = Request::new_with_rng(&signer, &leaf_subject(), &usage, &mut ZeroRng).unwrap();
     let expected = Request::parse(&read("openssl/leaf.csr")).unwrap();
     assert_eq!(actual.as_der(), expected.as_der());
-    assert_eq!(expected.subject().unwrap(), leaf_subject());
+    assert_eq!(*expected.subject(), leaf_subject());
+}
+
+#[test]
+fn limits_the_lifetime_of_every_certificate() {
+    let (root_key, root) = (key("openssl/root.key"), cert("openssl/root.crt"));
+    let public_key = key("openssl/leaf.key").public_key().clone();
+    let longest = MAX_LIFETIME_DAYS * 86_400 - 1;
+    for usage in [
+        Usage::Ca { path_len: None },
+        end_entity(&[ID_KP_SERVER_AUTH]),
+    ] {
+        for (seconds, allowed) in [(longest, true), (longest + 1, false)] {
+            let template = Template {
+                subject: subject("CN=a", vec![]),
+                usage: usage.clone(),
+                not_before: root.not_before(),
+                not_after: root.not_before() + seconds,
+            };
+            for result in [
+                self_sign(&root_key, &template),
+                issue(&root_key, &root, &public_key, &template),
+            ] {
+                assert_eq!(result.is_ok(), allowed);
+                assert_eq!(matches!(result, Err(Error::Lifetime)), !allowed);
+            }
+        }
+    }
 }
 
 /// Replace the first occurrence of `from` with `to` inside the outermost

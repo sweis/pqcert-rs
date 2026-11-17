@@ -4,9 +4,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::net::IpAddr;
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
@@ -29,7 +27,7 @@ type CliResult<T = ()> = Result<T, Box<dyn Error>>;
 
 /// Enough for a bundle of about a hundred ML-DSA-87 certificates.
 const MAX_INPUT_LEN: usize = 1 << 20;
-const STDIN: &str = "-";
+const STDIO: &str = "-";
 
 const PURPOSES: [(&str, ObjectIdentifier); 6] = [
     ("server-auth", rfc5280::ID_KP_SERVER_AUTH),
@@ -54,7 +52,7 @@ const GOOD: Style = AnsiColor::Green.on_default().bold();
     name = "pqcert",
     version,
     about = "CNSA 2.0 X.509 certificates (ML-DSA-87 and ML-KEM-1024)",
-    after_help = "Inputs may be PEM or DER. Use \"-\" for stdin. Output is PEM on stdout.",
+    after_help = "Inputs may be PEM or DER. Use \"-\" to read from stdin. Output is PEM on stdout.",
     styles = STYLES
 )]
 struct Cli {
@@ -66,13 +64,13 @@ struct Cli {
 enum Command {
     /// Generate a private key.
     GenerateKey {
-        /// ml-dsa-87 or ml-kem-1024.
-        #[arg(short, long, default_value_t = Algorithm::MlDsa87)]
-        algorithm: Algorithm,
+        /// New file that only its owner can read, or "-" for stdout.
+        #[arg(value_parser = parse_new_keyfile)]
+        keyfile: String,
 
-        /// Write to a new file that only its owner can read, instead of stdout.
-        #[arg(short, long)]
-        out: Option<PathBuf>,
+        /// ml-dsa-87 or ml-kem-1024.
+        #[arg(default_value_t = Algorithm::MlDsa87)]
+        algorithm: Algorithm,
     },
 
     /// Get the public key from a private key.
@@ -86,15 +84,11 @@ enum Command {
         /// Private key file.
         keyfile: String,
 
-        /// Validity duration in s, m, h, d or y (e.g. "90d", "10y").
-        #[arg(value_parser = parse_duration)]
-        duration: NonZeroU64,
+        #[command(flatten)]
+        terms: TermsArgs,
 
         #[command(flatten)]
         subject: SubjectArgs,
-
-        #[command(flatten)]
-        usage: UsageArgs,
     },
 
     /// Create a certificate signing request.
@@ -102,37 +96,39 @@ enum Command {
         /// Private key file.
         keyfile: String,
 
-        #[command(flatten)]
-        subject: SubjectArgs,
+        #[arg(value_parser = parse_usage, help = USAGE_HELP)]
+        usage: Usage,
 
         #[command(flatten)]
-        usage: UsageArgs,
+        subject: SubjectArgs,
     },
 
-    /// Issue a certificate for a request or an ML-KEM public key.
-    ///
-    /// The subject comes from the request unless any subject option is given.
-    /// The usage always comes from --ca or --eku, never from the request.
+    /// Issue a certificate for a request. Only the names come from the request.
     Sign {
-        /// CA private key file.
-        ca_keyfile: String,
+        #[command(flatten)]
+        ca: CaArgs,
 
-        /// CA certificate file.
-        ca_certfile: String,
+        #[command(flatten)]
+        terms: TermsArgs,
 
-        /// Validity duration in s, m, h, d or y (e.g. "90d", "10y").
-        #[arg(value_parser = parse_duration)]
-        duration: NonZeroU64,
-
-        /// Certificate request, or an ML-KEM-1024 public key (which cannot sign a request).
-        #[arg(default_value = STDIN)]
+        /// Certificate request file.
+        #[arg(default_value = STDIO)]
         request: String,
+    },
+
+    /// Issue a certificate for an ML-KEM-1024 public key, which cannot sign a request.
+    SignKey {
+        #[command(flatten)]
+        ca: CaArgs,
+
+        #[command(flatten)]
+        terms: TermsArgs,
+
+        /// Public key file.
+        public_keyfile: String,
 
         #[command(flatten)]
         subject: SubjectArgs,
-
-        #[command(flatten)]
-        usage: UsageArgs,
     },
 
     /// Verify a certificate chain against trusted self-signed certificates.
@@ -141,7 +137,7 @@ enum Command {
         trusted: String,
 
         /// The certificate to verify, followed by any intermediate CAs in order.
-        #[arg(default_value = STDIN)]
+        #[arg(default_value = STDIO)]
         chain: String,
 
         /// Verify at this UTC time (e.g. "2030-01-01T00:00:00Z") instead of now.
@@ -156,7 +152,7 @@ enum Command {
     /// Show certificates, requests or public keys without trusting them.
     Inspect {
         /// File to inspect.
-        #[arg(default_value = STDIN)]
+        #[arg(default_value = STDIO)]
         file: String,
 
         /// Output as JSON.
@@ -166,98 +162,104 @@ enum Command {
 }
 
 #[derive(Args)]
-struct SubjectArgs {
-    /// Distinguished name (e.g. "CN=example.com,O=Example,C=US").
-    #[arg(long, value_parser = pqcert::parse_name)]
-    subject: Option<Name>,
+struct CaArgs {
+    /// CA private key file.
+    ca_keyfile: String,
 
-    /// DNS alternative name (repeatable).
-    #[arg(long)]
-    dns: Vec<String>,
-
-    /// IP address alternative name (repeatable).
-    #[arg(long)]
-    ip: Vec<IpAddr>,
-
-    /// Email alternative name (repeatable).
-    #[arg(long)]
-    email: Vec<String>,
-
-    /// URI alternative name (repeatable).
-    #[arg(long)]
-    uri: Vec<String>,
+    /// CA certificate file.
+    ca_certfile: String,
 }
 
-impl SubjectArgs {
-    /// `None` if no subject option was given.
-    fn into_subject(self) -> Option<Subject> {
-        let alt_names: Vec<_> = (self.dns.into_iter().map(AltName::Dns))
-            .chain(self.ip.into_iter().map(AltName::Ip))
-            .chain(self.email.into_iter().map(AltName::Email))
-            .chain(self.uri.into_iter().map(AltName::Uri))
-            .collect();
-        if self.subject.is_none() && alt_names.is_empty() {
-            return None;
-        }
-        let name = self.subject.unwrap_or_default();
-        Some(Subject { name, alt_names })
+impl CaArgs {
+    /// `subject_file` is the other input of the command.
+    fn load(&self, subject_file: &str) -> CliResult<(PrivateKey, Certificate)> {
+        at_most_one_stdin(&[&self.ca_keyfile, &self.ca_certfile, subject_file])?;
+        let key = load(&self.ca_keyfile, PrivateKey::parse)?;
+        Ok((key, load(&self.ca_certfile, Certificate::parse)?))
     }
 }
 
 #[derive(Args)]
-struct UsageArgs {
-    /// The subject is a certification authority.
-    #[arg(long, conflicts_with = "eku")]
-    ca: bool,
+struct TermsArgs {
+    /// Validity in seconds, hours or days (e.g. "600s", "12h", "90d"). At most 180 days.
+    #[arg(value_parser = parse_duration)]
+    duration: NonZeroU64,
 
-    /// Maximum number of intermediate CAs below this CA.
-    #[arg(long, requires = "ca")]
-    path_len: Option<u8>,
-
-    /// Extended key usage (repeatable): server-auth, client-auth, code-signing,
-    /// email-protection, time-stamping, ocsp-signing, or a dotted OID.
-    #[arg(long, value_parser = parse_purpose)]
-    eku: Vec<ObjectIdentifier>,
+    #[arg(value_parser = parse_usage, help = USAGE_HELP)]
+    usage: Usage,
 }
 
-impl UsageArgs {
-    fn into_usage(self) -> Usage {
-        if self.ca {
-            Usage::Ca {
-                path_len: self.path_len,
-            }
-        } else {
-            Usage::EndEntity { purposes: self.eku }
+impl TermsArgs {
+    fn into_template(self, subject: Subject) -> CliResult<Template> {
+        let not_before = unix_time()?;
+        Ok(Template {
+            subject,
+            usage: self.usage,
+            not_before,
+            // notAfter is inclusive, so the period ends a second before now + duration.
+            not_after: not_before.saturating_add(self.duration.get().saturating_sub(1)),
+        })
+    }
+}
+
+#[derive(Args)]
+struct SubjectArgs {
+    /// Distinguished name (e.g. "CN=example.com,O=Example,C=US").
+    #[arg(value_parser = pqcert::parse_name)]
+    subject: Name,
+
+    /// Alternative names: dns:NAME, ip:ADDRESS, email:ADDRESS or uri:URI.
+    alt_names: Vec<AltName>,
+}
+
+impl From<SubjectArgs> for Subject {
+    fn from(args: SubjectArgs) -> Self {
+        Self {
+            name: args.subject,
+            alt_names: args.alt_names,
         }
     }
 }
 
-fn parse_purpose(text: &str) -> Result<ObjectIdentifier, String> {
-    match PURPOSES.iter().find(|(name, _)| *name == text) {
-        Some(&(_, oid)) => Ok(oid),
-        None => text.parse().map_err(|_| {
-            let names = PURPOSES.map(|(name, _)| name).join(", ");
-            format!("expected a dotted OID or one of: {names}")
+const USAGE_HELP: &str = "\"ca\", \"ca:N\" to allow at most N CAs below it, or a comma-separated \
+    list of server-auth, client-auth, code-signing, email-protection, time-stamping, \
+    ocsp-signing or dotted OIDs";
+
+fn parse_usage(text: &str) -> Result<Usage, String> {
+    let usage = match text.split_once(':') {
+        Some(("ca", path_len)) => path_len.parse().ok().map(|path_len| Usage::Ca {
+            path_len: Some(path_len),
         }),
-    }
+        _ if text == "ca" => Some(Usage::Ca { path_len: None }),
+        _ => (text.split(',').map(parse_purpose).collect::<Option<_>>())
+            .map(|purposes| Usage::EndEntity { purposes }),
+    };
+    usage.ok_or_else(|| format!("expected {USAGE_HELP}"))
 }
 
-/// Parse a duration such as "90d" into seconds. A year is 365 days.
+fn parse_purpose(text: &str) -> Option<ObjectIdentifier> {
+    let known = PURPOSES.iter().find(|(name, _)| *name == text);
+    known.map(|&(_, oid)| oid).or_else(|| text.parse().ok())
+}
+
+/// Parse a duration such as "90d" into seconds. There is no "m" because "6m"
+/// could mean minutes or months.
 fn parse_duration(text: &str) -> Result<NonZeroU64, &'static str> {
-    const UNITS: [(char, u64); 5] = [
-        ('s', 1),
-        ('m', 60),
-        ('h', 3600),
-        ('d', 86_400),
-        ('y', 365 * 86_400),
-    ];
-    UNITS
-        .iter()
-        .find_map(|&(unit, seconds)| {
+    [('s', 1), ('h', 3600), ('d', 86_400)]
+        .into_iter()
+        .find_map(|(unit, seconds)| {
             let count: u64 = text.strip_suffix(unit)?.parse().ok()?;
             NonZeroU64::new(count.checked_mul(seconds)?)
         })
-        .ok_or("expected a positive number followed by s, m, h, d or y")
+        .ok_or("expected a positive number followed by s, h or d")
+}
+
+/// Catch `generate-key ml-kem-1024`, which would write an ML-DSA key to that file.
+fn parse_new_keyfile(text: &str) -> Result<String, &'static str> {
+    match text.parse::<Algorithm>() {
+        Ok(_) => Err("the file name comes before the algorithm"),
+        Err(_) => Ok(text.into()),
+    }
 }
 
 fn parse_time(text: &str) -> Result<DateTime, &'static str> {
@@ -274,11 +276,12 @@ fn main() {
 
 fn run(command: Command) -> CliResult {
     match command {
-        Command::GenerateKey { algorithm, out } => {
+        Command::GenerateKey { keyfile, algorithm } => {
             let pem = PrivateKey::generate(algorithm)?.to_pem()?;
-            match out {
-                Some(path) => write_secret_file(&path, pem.as_bytes()),
-                None => write_stdout(&pem),
+            if keyfile == STDIO {
+                write_stdout(&pem)
+            } else {
+                write_secret_file(&keyfile, pem.as_bytes())
             }
         }
         Command::GetPublicKey { keyfile } => {
@@ -286,42 +289,40 @@ fn run(command: Command) -> CliResult {
         }
         Command::SelfSign {
             keyfile,
-            duration,
+            terms,
             subject,
-            usage,
         } => {
-            let subject = subject.into_subject().filter(|s| !s.name.is_empty());
-            let template = template(subject.ok_or("--subject is required")?, usage, duration)?;
             let key = load(&keyfile, PrivateKey::parse)?;
+            let template = terms.into_template(subject.into())?;
             write_stdout(&pqcert::self_sign(&key, &template)?.to_pem()?)
         }
         Command::Request {
             keyfile,
-            subject,
             usage,
+            subject,
         } => {
-            let subject = subject.into_subject().ok_or(SUBJECT_REQUIRED)?;
             let key = load(&keyfile, PrivateKey::parse)?;
-            write_stdout(&Request::new(&key, &subject, &usage.into_usage())?.to_pem()?)
+            write_stdout(&Request::new(&key, &subject.into(), &usage)?.to_pem()?)
         }
-        Command::Sign {
-            ca_keyfile,
-            ca_certfile,
-            duration,
-            request,
+        Command::Sign { ca, terms, request } => {
+            let (ca_key, ca_cert) = ca.load(&request)?;
+            let request = load(&request, Request::parse)?;
+            let template = terms.into_template(request.subject().clone())?;
+            let cert = pqcert::issue(&ca_key, &ca_cert, request.public_key(), &template)?;
+            write_stdout(&cert.to_pem()?)
+        }
+        Command::SignKey {
+            ca,
+            terms,
+            public_keyfile,
             subject,
-            usage,
         } => {
-            at_most_one_stdin(&[&ca_keyfile, &ca_certfile, &request])?;
-            let ca_key = load(&ca_keyfile, PrivateKey::parse)?;
-            let ca_cert = load(&ca_certfile, Certificate::parse)?;
-            let (public_key, request) = load_request(&request)?;
-            let subject = match (subject.into_subject(), request) {
-                (Some(subject), _) => subject,
-                (None, Some(request)) => request.subject()?,
-                (None, None) => return Err(SUBJECT_REQUIRED.into()),
-            };
-            let template = template(subject, usage, duration)?;
+            let (ca_key, ca_cert) = ca.load(&public_keyfile)?;
+            let public_key = load(&public_keyfile, PublicKey::parse)?;
+            if public_key.algorithm() != Algorithm::MlKem1024 {
+                return Err("ML-DSA keys must prove possession with a certificate request".into());
+            }
+            let template = terms.into_template(subject.into())?;
             write_stdout(&pqcert::issue(&ca_key, &ca_cert, &public_key, &template)?.to_pem()?)
         }
         Command::Verify {
@@ -339,40 +340,6 @@ fn run(command: Command) -> CliResult {
             write_stdout(&render(&reports, json)?)
         }
     }
-}
-
-const SUBJECT_REQUIRED: &str =
-    "a subject is required: use --subject, --dns, --ip, --email or --uri";
-
-fn template(subject: Subject, usage: UsageArgs, seconds: NonZeroU64) -> CliResult<Template> {
-    if !usage.ca && usage.eku.is_empty() {
-        return Err("a usage is required: use --ca or --eku".into());
-    }
-    let not_before = unix_time()?;
-    Ok(Template {
-        subject,
-        usage: usage.into_usage(),
-        not_before,
-        // notAfter is inclusive, so the period ends a second before now + duration.
-        not_after: not_before.saturating_add(seconds.get().saturating_sub(1)),
-    })
-}
-
-/// The key to certify and the request it came from, if any.
-fn load_request(path: &str) -> CliResult<(PublicKey, Option<Request>)> {
-    let input = read_input(path)?;
-    let in_file = |e| format!("{path}: {e}");
-    let blocks = pqcert::decode_blocks(&input).map_err(in_file)?;
-    let is_public_key = |block: &Block| SubjectPublicKeyInfoOwned::from_der(&block.der).is_ok();
-    if !blocks.iter().any(is_public_key) {
-        let request = Request::parse(&input).map_err(in_file)?;
-        return Ok((request.public_key().clone(), Some(request)));
-    }
-    let key = PublicKey::parse(&input).map_err(in_file)?;
-    if key.algorithm() != Algorithm::MlKem1024 {
-        return Err("ML-DSA keys must prove possession with a certificate request".into());
-    }
-    Ok((key, None))
 }
 
 fn cmd_verify(trusted: &str, chain: &str, now: u64, json: bool) -> CliResult {
@@ -454,7 +421,7 @@ fn describe_request(request: &CertReq, der: &[u8]) -> Report {
     if let Ok(extensions) = pqcert::requested_extensions(&request.info) {
         describe_extensions(&extensions, &mut report);
     }
-    let checked = Request::from_der(der).and_then(|request| request.subject().map(|_| request));
+    let checked = Request::from_der(der);
     if let Ok(request) = &checked {
         report.push(("key_id", hex(&request.public_key().key_id()).into()));
     }
@@ -604,7 +571,7 @@ fn unix_time() -> CliResult<u64> {
 }
 
 fn at_most_one_stdin(paths: &[&str]) -> CliResult {
-    if paths.iter().filter(|&&path| path == STDIN).count() > 1 {
+    if paths.iter().filter(|&&path| path == STDIO).count() > 1 {
         return Err("only one input can come from stdin".into());
     }
     Ok(())
@@ -617,7 +584,7 @@ fn load<T>(path: &str, parse: impl FnOnce(&[u8]) -> pqcert::Result<T>) -> CliRes
 /// Read a file, or stdin for "-". The buffer is allocated once so that growing
 /// it cannot leave copies of a private key behind.
 fn read_input(path: &str) -> CliResult<Zeroizing<Vec<u8>>> {
-    let reader: Box<dyn io::Read> = if path == STDIN {
+    let reader: Box<dyn io::Read> = if path == STDIO {
         Box::new(io::stdin().lock())
     } else {
         Box::new(File::open(path).map_err(|e| format!("{path}: {e}"))?)
@@ -644,7 +611,7 @@ fn write_stdout(text: &str) -> CliResult {
     }
 }
 
-fn write_secret_file(path: &Path, contents: &[u8]) -> CliResult {
+fn write_secret_file(path: &str, contents: &[u8]) -> CliResult {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -653,7 +620,7 @@ fn write_secret_file(path: &Path, contents: &[u8]) -> CliResult {
         file.write_all(contents)?;
         file.sync_all()
     });
-    result.map_err(|e| format!("{}: {e}", path.display()).into())
+    result.map_err(|e| format!("{path}: {e}").into())
 }
 
 #[cfg(test)]
@@ -683,11 +650,40 @@ mod tests {
             "0s",
             "-1d",
             "1.5h",
-            "1w",
-            "999999999999999999y",
+            "6m",
+            "1y",
+            "999999999999999999d",
         ] {
             assert!(parse_duration(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn parses_usages() {
+        assert_eq!(parse_usage("ca"), Ok(Usage::Ca { path_len: None }));
+        assert_eq!(parse_usage("ca:0"), Ok(Usage::Ca { path_len: Some(0) }));
+        let purposes = vec![rfc5280::ID_KP_SERVER_AUTH, "1.2.3".parse().unwrap()];
+        assert_eq!(
+            parse_usage("server-auth,1.2.3"),
+            Ok(Usage::EndEntity { purposes })
+        );
+        for text in [
+            "",
+            "CA",
+            "ca:",
+            "ca:-1",
+            "ca:256",
+            "ca,server-auth",
+            "server-auth,",
+        ] {
+            assert!(parse_usage(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn help_matches_the_code() {
+        assert!(PURPOSES.iter().all(|(name, _)| USAGE_HELP.contains(name)));
+        assert_eq!(pqcert::MAX_LIFETIME_DAYS, 180, "update the duration help");
     }
 
     #[test]

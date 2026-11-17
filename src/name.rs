@@ -3,6 +3,7 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::RangeInclusive;
+use std::str::FromStr;
 
 use der::asn1::{Ia5String, Ia5StringRef, ObjectIdentifier, PrintableStringRef, Utf8StringRef};
 use der::oid::db::{rfc3280, rfc4519};
@@ -106,12 +107,30 @@ impl fmt::Display for AltName {
     }
 }
 
-/// Parse an RFC 4514 distinguished name such as `CN=example.com,O=Example,C=US`.
-/// Unescaped spaces around separators are ignored. The empty string is the empty name.
-pub fn parse_name(text: &str) -> Result<Name> {
-    if text.is_empty() {
-        return Ok(Name::default());
+/// Parses the form that `Display` prints, such as `dns:example.com`. The prefix is
+/// required because guessing is unsafe: `example.com:443` is a valid URI.
+impl FromStr for AltName {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let name = match text.split_once(':') {
+            Some(("dns", name)) => Some(Self::Dns(name.into())),
+            Some(("ip", address)) => address.parse().ok().map(Self::Ip),
+            Some(("email", address)) => Some(Self::Email(address.into())),
+            Some(("uri", uri)) => Some(Self::Uri(uri.into())),
+            _ => None,
+        };
+        let name = name.ok_or_else(|| {
+            Error::Name("expected dns:NAME, ip:ADDRESS, email:ADDRESS or uri:URI".into())
+        })?;
+        Self::from_general_name(&name.to_general_name()?)?;
+        Ok(name)
     }
+}
+
+/// Parse an RFC 4514 distinguished name such as `CN=example.com,O=Example,C=US`.
+/// Unescaped spaces around separators are ignored.
+pub fn parse_name(text: &str) -> Result<Name> {
     let name = normalize(text).and_then(|text| text.parse().ok());
     let name = name.ok_or_else(|| {
         Error::Name(format!(
@@ -279,7 +298,6 @@ mod tests {
     fn parses_names() {
         let name = parse_name(r"CN=a\, b, OU=x+ O=Example,C=US");
         assert_eq!(name.unwrap().to_string(), r"CN=a\, b,OU=x+O=Example,C=US");
-        assert!(parse_name("").unwrap().is_empty());
 
         for text in [r"CN=a\\\,O=b", r"CN=\ a\ ", r"CN=\#a\+b\\", "CN=a=b"] {
             let name = parse_name(text).unwrap();
@@ -289,6 +307,7 @@ mod tests {
 
         let long = format!("CN={}", "x".repeat(65));
         let bad = [
+            "",
             "example.com",
             "CN=",
             "CN=a,",
@@ -334,7 +353,18 @@ mod tests {
             AltName::Ip("192.0.2.1".parse().unwrap()),
         ];
         for name in good {
+            assert_eq!(name.to_string().parse::<AltName>().unwrap(), name);
             assert_eq!(check(name.clone()).unwrap(), Some(name));
+        }
+        for text in [
+            "",
+            "example.com",
+            "example.com:443",
+            "DNS:a",
+            "ip:a",
+            "dns:a_b",
+        ] {
+            assert!(text.parse::<AltName>().is_err(), "{text}");
         }
 
         let dns = [

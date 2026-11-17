@@ -12,7 +12,7 @@
 //!     subject: Subject { name: pqcert::parse_name("CN=Example Root")?, alt_names: vec![] },
 //!     usage: Usage::Ca { path_len: None },
 //!     not_before: now,
-//!     not_after: now + 365 * 86_400,
+//!     not_after: now + 90 * 86_400,
 //! })?;
 //!
 //! let key = PrivateKey::generate(Algorithm::MlDsa87)?;
@@ -25,7 +25,7 @@
 //!
 //! let request = Request::parse(pem.as_bytes())?;
 //! let cert = pqcert::issue(&ca_key, &ca, request.public_key(), &Template {
-//!     subject: request.subject()?,
+//!     subject: request.subject().clone(),
 //!     usage,
 //!     not_before: now,
 //!     not_after: now + 86_400,
@@ -53,7 +53,7 @@ pub use certificate::Certificate;
 pub use encoding::{Block, MAX_DER_LEN, decode_blocks};
 pub use error::{Error, Result};
 pub use extensions::{Decoded, Extensions, Usage};
-pub use issue::{Template, issue, self_sign};
+pub use issue::{MAX_LIFETIME_DAYS, Template, issue, self_sign};
 pub use key::{Algorithm, PrivateKey, PublicKey};
 pub use name::{AltName, Subject, parse_name};
 pub use request::{Request, requested_extensions};

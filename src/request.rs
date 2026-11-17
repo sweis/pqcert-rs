@@ -19,7 +19,7 @@ use crate::name::{AltName, Subject, check_name};
 #[derive(Clone, Debug)]
 pub struct Request {
     der: Vec<u8>,
-    info: CertReqInfo,
+    subject: Subject,
     public_key: PublicKey,
 }
 
@@ -46,9 +46,7 @@ impl Request {
             public_key: key.public_key().to_spki()?,
             attributes: vec![ExtensionReq(extensions).try_into()?].try_into()?,
         };
-        let request = Self::from_der(&sign_envelope(&info.to_der()?, key, rng)?)?;
-        request.subject()?;
-        Ok(request)
+        Self::from_der(&sign_envelope(&info.to_der()?, key, rng)?)
     }
 
     /// Parse a request from DER and verify its signature.
@@ -56,9 +54,19 @@ impl Request {
         let CertReq { info, .. } = decode_canonical(der)?;
         let public_key = PublicKey::from_spki(&info.public_key)?;
         verify_envelope(der, &public_key)?;
+
+        check_name(&info.subject)?;
+        let alt_names = requested_alt_names(&requested_extensions(&info)?)?;
+        ensure(
+            !info.subject.is_empty() || !alt_names.is_empty(),
+            "a request needs a subject or an alternative name",
+        )?;
         Ok(Self {
             der: der.to_vec(),
-            info,
+            subject: Subject {
+                name: info.subject,
+                alt_names,
+            },
             public_key,
         })
     }
@@ -78,17 +86,9 @@ impl Request {
         encode_pem(Self::PEM_LABEL, &self.der)
     }
 
-    /// The requested subject, if it is one that we can issue. A CA must check
-    /// that the requester is entitled to it.
-    pub fn subject(&self) -> Result<Subject> {
-        let name = self.info.subject.clone();
-        check_name(&name)?;
-        let alt_names = requested_alt_names(&requested_extensions(&self.info)?)?;
-        ensure(
-            !name.is_empty() || !alt_names.is_empty(),
-            "a request needs a subject or an alternative name",
-        )?;
-        Ok(Subject { name, alt_names })
+    /// The requested subject. A CA must check that the requester is entitled to it.
+    pub fn subject(&self) -> &Subject {
+        &self.subject
     }
 
     /// The requester's public key.

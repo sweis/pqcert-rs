@@ -38,11 +38,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(request) = Request::from_der(&der) else {
         return;
     };
-    let Ok(subject) = request.subject() else {
-        return;
-    };
     let template = Template {
-        subject,
+        subject: request.subject().clone(),
         usage: Usage::EndEntity {
             purposes: vec![ID_KP_SERVER_AUTH],
         },

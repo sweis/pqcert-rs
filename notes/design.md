@@ -14,7 +14,7 @@
 ## Decisions
 
 - **Parse, don't validate.** A `Certificate` always conforms to the profile, a
-  `Request` always has a valid signature (its names are checked when read), and a `PublicKey` is always well formed.
+  `Request` always has a valid signature and names we can issue, and a `PublicKey` is always well formed.
 - **Canonical DER.** Certificates, requests, public keys and known extension
   values must re-encode to the input bytes. The `der` crate otherwise sorts SETs,
   accepts explicit DEFAULT values and drops unknown keyUsage bits. Names can then
@@ -26,6 +26,12 @@
   variant of ML-DSA, to match reference vectors.
 - **The CA decides usage.** Only names are copied from a request, and only DNS,
   IP, email and URI alternative names.
+- **At most 180 days.** No generated certificate, CA or end entity, is valid for
+  longer than six months. The library enforces this in one place (`generate` in
+  `issue.rs`). It is an issuance policy, so verification does not apply it.
+- **Positional CLI arguments.** Required inputs are positional and appear in the
+  same order everywhere: keys, duration, usage, subject, alternative names.
+  Flags are only for optional output and time settings.
 - **Fail closed** on critical extensions and constraints we do not implement.
 - **No SHA-1.** `x509-cert`'s builder depends on it, so `issue.rs` defines the
   TBSCertificate it encodes. `deny.toml` keeps non-CNSA algorithms out of the build.

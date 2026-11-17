@@ -27,17 +27,16 @@ while IFS=$'\t' read -r anchors chain expected; do
 done < vectors/certificates.tsv
 
 echo "== OpenSSL accepts pqcert keys, requests and certificates"
-"$pqcert" generate-key > root.key
-"$pqcert" self-sign root.key 10y --subject "CN=Root,O=Exämple,C=US" --ca > root.crt
-"$pqcert" generate-key > ca.key
-"$pqcert" request ca.key --subject CN=CA --ca |
-  "$pqcert" sign root.key root.crt 1y --ca --path-len 0 > ca.crt
-"$pqcert" generate-key > server.key
-"$pqcert" request server.key --dns localhost > server.csr
-"$pqcert" sign ca.key ca.crt 90d server.csr --eku server-auth > server.crt
-"$pqcert" generate-key -a ml-kem-1024 > kem.key
+"$pqcert" generate-key root.key
+"$pqcert" self-sign root.key 180d ca "CN=Root,O=Exämple,C=US" > root.crt
+"$pqcert" generate-key ca.key
+"$pqcert" request ca.key ca CN=CA | "$pqcert" sign root.key root.crt 90d ca:0 > ca.crt
+"$pqcert" generate-key server.key
+"$pqcert" request server.key server-auth CN=localhost dns:localhost > server.csr
+"$pqcert" sign ca.key ca.crt 30d server-auth server.csr > server.crt
+"$pqcert" generate-key kem.key ml-kem-1024
 "$pqcert" get-public-key kem.key |
-  "$pqcert" sign ca.key ca.crt 90d --email a@example.com --eku email-protection > kem.crt
+  "$pqcert" sign-key ca.key ca.crt 30d email-protection - CN=a email:a@example.com > kem.crt
 
 openssl req -in server.csr -verify -noout
 openssl verify -x509_strict -check_ss_sig -CAfile root.crt -untrusted ca.crt server.crt kem.crt
@@ -54,7 +53,7 @@ echo "== pqcert accepts OpenSSL keys, requests and certificates"
 openssl genpkey -algorithm ML-DSA-87 -out openssl.key
 cmp <(openssl pkey -in openssl.key -pubout) <("$pqcert" get-public-key openssl.key)
 openssl req -new -config /dev/null -key openssl.key -subj /CN=client -outform DER |
-  "$pqcert" sign ca.key ca.crt 1d --eku client-auth > client.crt
+  "$pqcert" sign ca.key ca.crt 1d client-auth > client.crt
 printf '%s\n' keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth > ext
 openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -subj /CN=server -extfile ext -days 1 |
   cat - ca.crt | "$pqcert" verify root.crt > /dev/null
