@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # New advisories appear without any change to this repository.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Debian trixie ships OpenSSL 3.5.
+    container: rust:1-trixie
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup component add clippy rustfmt
+      - run: apt-get update && apt-get install -y --no-install-recommends xxd
+      - run: make check test interop
+
+  msrv:
+    runs-on: ubuntu-latest
+    container: rust:1.89
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo check --locked --all-targets
+
+  audit:
+    runs-on: ubuntu-latest
+    container: rust:1-trixie
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo install --locked cargo-audit cargo-deny
+      - run: make audit

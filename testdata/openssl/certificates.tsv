@@ -1,0 +1,90 @@
+root	root	ok
+root	ca	ok
+root	leaf,ca	ok
+root	kem,ca	ok
+self-signed-leaf	self-signed-leaf	ok
+root	leaf,ca,root	ok
+root-with-aki	root-with-aki	ok
+root	leaf-non-repudiation	ok
+root	leaf-no-ski	ok
+root	leaf-ca-false	ok
+root	leaf-policy	ok
+root	leaf-unknown-extension	ok
+root	leaf-other-name	ok
+root	leaf-max-serial	ok
+root	signed-by-mldsa65	id-ml-dsa-65 is not allowed
+root	key-mldsa65	is not allowed by CNSA 2.0
+root	key-mlkem768	is not allowed by CNSA 2.0
+root	key-ed25519	is not allowed by CNSA 2.0
+root	signature-with-context	signature verification failed
+root	serial-zero	serial number must be positive
+root	serial-negative	serial number must be positive
+root	serial-too-long	longer than 20 octets
+root-path-len	root-path-len	must not have a pathLenConstraint
+root-no-ski	root-no-ski	must have a subjectKeyIdentifier
+root-no-key-usage	root-no-key-usage	keyUsage must be present
+root-no-crl-sign	root-no-crl-sign	lacks a required bit
+root	ca-no-aki	authorityKeyIdentifier must be present
+root	ca-non-critical-constraints	basicConstraints must be critical
+root	ca-non-critical-key-usage	keyUsage must be critical
+root	ca-key-encipherment	forbidden bit
+root	ca-critical-policy	certificatePolicies must not be critical
+root	ca-kem-key	CA key must be ML-DSA-87
+root	ca-name-constraints	unsupported extension
+root	ca-policy-constraints	unsupported extension
+root	ca-policy-mappings	unsupported extension
+root	ca-inhibit-any-policy	unsupported extension
+root	leaf-no-aki	authorityKeyIdentifier must be present
+root	leaf-no-key-usage	keyUsage must be present
+root	leaf-only-non-repudiation	lacks a required bit
+root	leaf-key-encipherment	forbidden bit
+root	leaf-key-cert-sign	forbidden bit
+root	leaf-no-eku	must have extendedKeyUsage
+root	leaf-any-eku	anyExtendedKeyUsage
+root	leaf-path-len	only allowed in CA
+root	kem-digital-signature	forbidden bit
+root	kem-key-agreement	lacks a required bit
+root	kem-code-signing	inconsistent with keyEncipherment
+root	unknown-critical-extension	unsupported extension
+root	critical-ski	must not be critical
+root	aki-without-key-id	must have a keyIdentifier
+root	aki-issuer-and-serial	ok
+root	aki-serial-only	must appear together
+root	duplicate-policy	duplicate certificate policy
+root	san-empty-directory-name	empty directoryName
+root	empty-eku	extendedKeyUsage must not be empty
+root	empty-san	subjectAltName must not be empty
+root	empty-policies	certificatePolicies must not be empty
+root	san-nul-byte	invalid DNS name
+root	san-bad-ip	invalid IP address
+root	key-usage-trailing-zeros	not canonical
+root	key-usage-unknown-bit	not canonical
+root	explicit-default-ca	not canonical
+root	empty-subject	requires a critical subjectAltName
+root	expired	only valid from
+root	not-yet-valid	only valid from
+root	valid-for-one-second	ok
+root	ca-expired	only valid from
+root	leaf,ca-expired	only valid from
+root	leaf	no trust anchor
+root	ca,leaf	no trust anchor
+root	self-signed-leaf	no trust anchor
+ca	leaf	not self-signed
+root	aki-mismatch	key identifiers do not match
+root-reissued	ca	ok
+root-reissued	aki-issuer-and-serial	issuer and serial do not match
+root	issued-by-impostor	signature verification failed
+root	issued-by-impostor,impostor	key identifiers do not match
+impostor,root	leaf,ca	ok
+root	issued-by-leaf,leaf,ca	issuer is not a CA
+self-signed-leaf	issued-by-self-signed-leaf	issuer is not a CA
+root	sub-ca,ca	ok
+root	below-sub-ca,sub-ca,ca	pathLenConstraint exceeded
+root	below-ca-rollover,ca-rollover,ca	ok
+root	ca-path-len-1	ok
+root	below-sub-ca,sub-ca,ca-path-len-1	ok
+root	ca-server-only	ok
+root	below-sub-ca,sub-ca,ca-server-only	ok
+root	leaf,ca-server-only	purpose is not allowed
+root	leaf-until-2050	ok
+generalized-time	generalized-time	only valid from 2049-12-31T23:59:59Z to 2050-01-01

@@ -1,0 +1,15 @@
+below-min-serial	revoked range
+standalone	ok
+two-cosigners	ok
+larger-subtree	ok
+landmark	ok
+landmark-grease	ok
+standalone-bit-flip	signature verification failed
+landmark-bit-flip	does not match the trusted subtree
+unused-bit	whole number of bytes
+unsorted-cosigners	unique and sorted
+no-ca-cosigner	neither trusted nor signed
+wrong-inner-algorithm	must match
+wrong-outer-algorithm	is not allowed
+entry-extension	ok
+above-max-serial	revoked range
