@@ -20,7 +20,7 @@ jobs:
     # Debian trixie ships OpenSSL 3.5.
     container: rust:1-trixie
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: rustup component add clippy rustfmt
@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     container: rust:1.89
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: cargo check --locked --all-targets
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     container: rust:1-trixie
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: cargo install --locked cargo-audit cargo-deny
