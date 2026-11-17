@@ -29,6 +29,9 @@
 - **At most 180 days.** No generated certificate, CA or end entity, is valid for
   longer than six months. The library enforces this in one place (`encode_tbs` in
   `issue.rs`). It is an issuance policy, so verification does not apply it.
+- **Bounded depth.** Every CA that we issue under another CA has a
+  pathLenConstraint of at most 4, and the CLI defaults to 0. This is also an
+  issuance policy. It only looks at the issuer, not at the CAs above it.
 - **Positional CLI arguments.** Required inputs are positional and appear in the
   same order everywhere: keys, duration, usage, subject, alternative names.
   Flags are only for optional output and time settings.

@@ -171,38 +171,69 @@ fn limits_the_lifetime_of_every_certificate() {
     let (root_key, root) = (key("openssl/root.key"), cert("openssl/root.crt"));
     let public_key = key("openssl/leaf.key").public_key().clone();
     let longest = MAX_LIFETIME_DAYS * 86_400 - 1;
-    for usage in [
-        Usage::Ca { path_len: None },
-        end_entity(&[ID_KP_SERVER_AUTH]),
-    ] {
-        for (seconds, allowed) in [(longest, true), (longest + 1, false)] {
-            let template = Template {
-                subject: subject("CN=a", vec![]),
-                usage: usage.clone(),
-                not_before: root.not_before(),
-                not_after: root.not_before() + seconds,
-            };
-            for result in [
-                self_sign(&root_key, &template),
-                issue(&root_key, &root, &public_key, &template),
-            ] {
-                assert_eq!(result.is_ok(), allowed);
-                assert_eq!(matches!(result, Err(Error::Lifetime)), !allowed);
-            }
+    for (seconds, allowed) in [(longest, true), (longest + 1, false)] {
+        let template = |usage| Template {
+            subject: subject("CN=a", vec![]),
+            usage,
+            not_before: root.not_before(),
+            not_after: root.not_before() + seconds,
+        };
+        let server = template(end_entity(&[ID_KP_SERVER_AUTH]));
+        let ca = |path_len| template(Usage::Ca { path_len });
+        for result in [
+            self_sign(&root_key, &ca(None)),
+            self_sign(&root_key, &server),
+            issue(&root_key, &root, &public_key, &ca(Some(0))),
+            issue(&root_key, &root, &public_key, &server),
+        ] {
+            assert_eq!(result.is_ok(), allowed);
+            assert_eq!(matches!(result, Err(Error::Lifetime)), !allowed);
         }
     }
 }
 
 #[test]
+fn limits_the_length_of_a_chain() {
+    let (key, root) = (key("openssl/root.key"), [cert("openssl/root.crt")]);
+    let now = root[0].not_before();
+    let mut chain = root.to_vec();
+    // `issue` refuses to make unconstrained CAs.
+    while chain.len() <= MAX_CHAIN_LEN {
+        let template = Template {
+            subject: subject(&format!("CN={}", chain.len()), vec![]),
+            usage: Usage::Ca { path_len: None },
+            not_before: now,
+            not_after: now,
+        };
+        let (issuer, serial) = (Some(&chain[0]), 1u8.into());
+        let cert = build(
+            &key,
+            issuer,
+            key.public_key(),
+            &template,
+            serial,
+            &mut ZeroRng,
+        );
+        chain.insert(0, cert.unwrap());
+    }
+    let verify = |chain| verify_chain(chain, &root, now).map_err(|e| e.to_string());
+    verify(&chain[1..]).unwrap();
+    assert!(verify(&chain).unwrap_err().contains("too long"));
+    assert!(verify(&[]).unwrap_err().contains("empty"));
+}
+
+#[test]
 fn keeps_subordinate_cas_within_the_limits_of_the_issuer() {
     let public_key = key("openssl/leaf.key").public_key().clone();
-    for (issuer, path_len, allowed) in [
-        ("ca-path-len-1", Some(0), true),
-        ("ca-path-len-1", Some(1), false),
-        ("ca-path-len-1", None, false),
-        ("ca-server-only", Some(0), true),
+    for (name, path_len, expected) in [
+        ("ca-server-only", Some(MAX_PATH_LEN), "ok"),
+        ("ca-server-only", Some(MAX_PATH_LEN + 1), "at most 4"),
+        ("ca-server-only", None, "at most 4"),
+        ("ca-path-len-1", Some(0), "ok"),
+        ("ca-path-len-1", Some(1), "below the issuer's"),
+        ("ca-path-len-1", None, "below the issuer's"),
     ] {
-        let issuer = cert(&format!("openssl/{issuer}.crt"));
+        let issuer = cert(&format!("openssl/{name}.crt"));
         let template = Template {
             subject: subject("CN=a", vec![]),
             usage: Usage::Ca { path_len },
@@ -210,8 +241,30 @@ fn keeps_subordinate_cas_within_the_limits_of_the_issuer() {
             not_after: issuer.not_before(),
         };
         let result = issue(&key("openssl/ca.key"), &issuer, &public_key, &template);
-        assert_eq!(result.is_ok(), allowed, "{path_len:?}");
+        let actual = result.map_or_else(|e| e.to_string(), |_| "ok".into());
+        assert!(actual.ends_with(expected), "{name} {path_len:?}: {actual}");
     }
+}
+
+#[test]
+fn verifies_the_deepest_hierarchy_it_issues() {
+    let (key, root) = (key("openssl/root.key"), [cert("openssl/root.crt")]);
+    let now = root[0].not_before();
+    let cas = (0..=MAX_PATH_LEN).rev().map(|path_len| Usage::Ca {
+        path_len: Some(path_len),
+    });
+    let mut chain = root.to_vec();
+    for usage in cas.chain([end_entity(&[ID_KP_SERVER_AUTH])]) {
+        let template = Template {
+            subject: subject(&format!("CN={}", chain.len()), vec![]),
+            usage,
+            not_before: now,
+            not_after: now,
+        };
+        let cert = issue(&key, &chain[0], key.public_key(), &template);
+        chain.insert(0, cert.unwrap());
+    }
+    verify_chain(&chain, &root, now).unwrap();
 }
 
 /// Replace the first occurrence of `from` with `to` inside the outermost

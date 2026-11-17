@@ -264,7 +264,7 @@ struct SignArgs {
 impl SignArgs {
     fn load(self) -> CliResult<(PublicKey, Template)> {
         let request = load(&self.request, Request::parse)?;
-        let template = self.terms.into_template(request.subject().clone())?;
+        let template = self.terms.into_issued_template(request.subject().clone())?;
         Ok((request.public_key().clone(), template))
     }
 }
@@ -287,7 +287,10 @@ impl SignKeyArgs {
         if public_key.algorithm() != Algorithm::MlKem1024 {
             return Err("ML-DSA keys must prove possession with a certificate request".into());
         }
-        Ok((public_key, self.terms.into_template(self.subject.into())?))
+        Ok((
+            public_key,
+            self.terms.into_issued_template(self.subject.into())?,
+        ))
     }
 }
 
@@ -328,6 +331,21 @@ impl TermsArgs {
             not_after,
         })
     }
+
+    fn into_issued_template(mut self, subject: Subject) -> CliResult<Template> {
+        self.usage = with_default_path_len(self.usage);
+        self.into_template(subject)
+    }
+}
+
+/// `ca` means `ca:0`, except in a root, which must not have a path length.
+fn with_default_path_len(usage: Usage) -> Usage {
+    match usage {
+        Usage::Ca { path_len } => Usage::Ca {
+            path_len: path_len.or(Some(0)),
+        },
+        end_entity => end_entity,
+    }
 }
 
 /// notAfter is inclusive, so the period ends a second before now + duration.
@@ -362,8 +380,8 @@ How long the certificate is valid, at most 180 days:
 
 const USAGE_HELP: &str = "\
 What the key may be used for:
-  ca                certification authority
-  ca:N              CA with at most N CA levels below it
+  ca                root CA when self-signing, otherwise the same as ca:0
+  ca:N              CA with at most N CA levels below it, from 0 to 4
   server-auth       TLS server
   client-auth       TLS client
   code-signing      code signing
@@ -390,9 +408,11 @@ Alternative names, separated by spaces:
 
 fn parse_usage(text: &str) -> Result<Usage, String> {
     let usage = match text.split_once(':') {
-        Some(("ca", path_len)) => path_len.parse().ok().map(|path_len| Usage::Ca {
-            path_len: Some(path_len),
-        }),
+        Some(("ca", path_len)) => (path_len.parse().ok())
+            .filter(|&path_len| path_len <= pqcert::MAX_PATH_LEN)
+            .map(|path_len| Usage::Ca {
+                path_len: Some(path_len),
+            }),
         _ if text == "ca" => Some(Usage::Ca { path_len: None }),
         _ => (text.split(',').map(parse_purpose).collect::<Option<_>>())
             .map(|purposes| Usage::EndEntity { purposes }),
@@ -494,6 +514,7 @@ fn run(command: Command) -> CliResult {
             subject,
         } => {
             let key = load(&keyfile, PrivateKey::parse)?;
+            let usage = with_default_path_len(usage);
             write_stdout(&Request::new(&key, &subject.into(), &usage)?.to_pem()?)
         }
         Command::Sign { ca, input } => issue(ca.load(&input.request)?, input.load()?),
@@ -985,6 +1006,7 @@ mod tests {
     fn parses_usages() {
         assert_eq!(parse_usage("ca"), Ok(Usage::Ca { path_len: None }));
         assert_eq!(parse_usage("ca:0"), Ok(Usage::Ca { path_len: Some(0) }));
+        assert_eq!(parse_usage("ca:4"), Ok(Usage::Ca { path_len: Some(4) }));
         let purposes = vec![rfc5280::ID_KP_SERVER_AUTH, "1.2.3".parse().unwrap()];
         assert_eq!(
             parse_usage("server-auth,1.2.3"),
@@ -995,6 +1017,7 @@ mod tests {
             "CA",
             "ca:",
             "ca:-1",
+            "ca:5",
             "ca:256",
             "ca,server-auth",
             "server-auth,",
@@ -1006,6 +1029,7 @@ mod tests {
     #[test]
     fn help_matches_the_code() {
         assert!(PURPOSES.iter().all(|(name, _)| USAGE_HELP.contains(name)));
+        assert!(USAGE_HELP.contains(&format!("from 0 to {}", pqcert::MAX_PATH_LEN)));
         assert!(DURATION_HELP.contains(&pqcert::MAX_LIFETIME_DAYS.to_string()));
     }
 

@@ -78,7 +78,7 @@ OK
 |---|---|
 | `ALGORITHM` | `ml-dsa-87` (default) or `ml-kem-1024` |
 | `DURATION` | A number of minutes, hours or days, such as `30m`, `12h` or `90d`. At most `180d`. |
-| `USAGE` | `ca`; `ca:N` to allow at most N CAs below it; or a comma-separated list of `server-auth`, `client-auth`, `code-signing`, `email-protection`, `time-stamping`, `ocsp-signing` or dotted OIDs |
+| `USAGE` | `ca:N` for a CA with up to N levels of CAs below it, from 0 to 4; `ca` for `ca:0`, or for a root in `self-sign`; or a comma-separated list of `server-auth`, `client-auth`, `code-signing`, `email-protection`, `time-stamping`, `ocsp-signing` or dotted OIDs |
 | `SUBJECT` | An RFC 4514 distinguished name: `KEY=value` pairs separated by commas, such as `CN=example.com` or `"CN=Example Root,O=Example,C=US"` |
 | `ALT_NAME` | `dns:NAME`, `ip:ADDRESS`, `email:ADDRESS` or `uri:URI` |
 
@@ -122,13 +122,15 @@ pqcert self-sign root.key 180d ca "CN=Example Root,O=Example,C=US" > root.crt
 
 ### Intermediate CA
 
-`ca:0` means that this CA can only issue end-entity certificates. A CA below one
-with `ca:N` needs a number smaller than `N`.
+Here `ca` is short for `ca:0`: this CA can only issue end-entity certificates.
+`ca:N` allows up to `N` levels of CAs below it. `N` is at most 4, and must be
+smaller than the issuer's. The value in the request is ignored. A self-signed
+root has no such limit, because the profile forbids it.
 
 ```sh
 pqcert generate-key issuer.key
-pqcert request issuer.key ca:0 "CN=Example Issuing CA,O=Example,C=US" > issuer.csr
-pqcert sign root.key root.crt 90d ca:0 issuer.csr > issuer.crt
+pqcert request issuer.key ca "CN=Example Issuing CA,O=Example,C=US" > issuer.csr
+pqcert sign root.key root.crt 90d ca issuer.csr > issuer.crt
 ```
 
 ### TLS server

@@ -355,6 +355,11 @@ fn keeps_merkle_tree_and_direct_signing_apart() {
     assert_eq!(ca.verify(&ca.cert, &[]), "ok");
 
     // A conventional CA below a Merkle Tree CA works as usual.
+    let unconstrained = template("CN=Sub", Usage::Ca { path_len: None }, 5);
+    assert!(matches!(
+        ca.issue("ca", &unconstrained),
+        Err(Error::PathLen)
+    ));
     let sub_template = template("CN=Sub", Usage::Ca { path_len: Some(0) }, 5);
     let sub = ca.issue("ca", &sub_template).unwrap();
     let leaf = issue(&key("ca"), &sub, leaf_key.public_key(), &server("CN=b", 1)).unwrap();
@@ -384,7 +389,7 @@ fn checks_the_ca_certificate() {
 
     // pathLenConstraint applies, and the key identifier is optional. Shrink the
     // latter into an unknown extension to make room for the former.
-    let sub_template = template("CN=Sub", Usage::Ca { path_len: None }, 5);
+    let sub_template = template("CN=Sub", Usage::Ca { path_len: Some(0) }, 5);
     let sub = ca.issue("ca", &sub_template).unwrap();
     let leaf_key = key("leaf");
     let leaf = issue(&key("ca"), &sub, leaf_key.public_key(), &server("CN=b", 1)).unwrap();

@@ -52,9 +52,25 @@ impl Sandbox {
 }
 
 #[test]
+fn defaults_to_a_path_length_of_zero() {
+    let s = Sandbox::new("path-len");
+    for (args, expected) in [
+        ("self-sign ca.key 1d ca CN=a", None),
+        ("request my.key ca CN=a", Some("0")),
+        ("sign ca.key ca.crt 1d ca my.csr", Some("0")),
+        ("sign ca.key ca.crt 1d ca:4 my.csr", Some("4")),
+    ] {
+        let report = s.run("inspect", &s.run(args, "").unwrap()).unwrap();
+        let mut lines = report.lines().map(str::trim);
+        let path_len = lines.find_map(|line| line.strip_prefix("path len  "));
+        assert_eq!(path_len, expected, "{args}");
+    }
+}
+
+#[test]
 fn issues_and_verifies_a_chain() {
     let s = Sandbox::new("chain");
-    let sub_ca = s.save("sub.crt", "sign ca.key ca.crt 90d ca:0 my.csr");
+    let sub_ca = s.save("sub.crt", "sign ca.key ca.crt 90d ca my.csr");
     s.save("kem.key", "generate-key - ml-kem-1024");
     let public_key = s.save("kem.pub", "get-public-key kem.key");
     let sign = "sign-key my.key sub.crt 30d email-protection - CN=b email:a@b.example";
@@ -107,7 +123,7 @@ fn rejects_bad_usage() {
     s.save("kem.pub", "get-public-key kem.key");
     s.save("my.pub", "get-public-key my.key");
     s.save("my.crt", "sign ca.key ca.crt 1d server-auth my.csr");
-    s.save("sub.crt", "sign ca.key ca.crt 1d ca:0 my.csr");
+    s.save("sub.crt", "sign ca.key ca.crt 1d ca my.csr");
     s.save("root.csr", "request my.key ca CN=root");
     let cases = [
         ("generate-key - ml-dsa-65", "ml-dsa-87 or ml-kem-1024"),
@@ -136,6 +152,7 @@ fn rejects_bad_usage() {
         ("request my.key time-stamping,1.2.3 CN=a", "only purpose"),
         ("sign ca.key ca.crt 1d my.csr", "invalid value 'my.csr'"),
         ("sign ca.key ca.crt 1d 2.5.29.37.0 my.csr", "anyExtended"),
+        ("sign ca.key ca.crt 1d ca:5 my.csr", "from 0 to 4"),
         ("sign ca.key ca.crt 1d ca root.csr", "must differ"),
         ("sign ca.key ca.crt 1d ca kem.pub", "expected PEM label"),
         ("sign my.key ca.crt 1d ca my.csr", "does not match"),

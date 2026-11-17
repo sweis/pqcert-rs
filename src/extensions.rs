@@ -23,7 +23,8 @@ use crate::name::{AltName, Subject};
 pub enum Usage {
     /// A certification authority.
     Ca {
-        /// The maximum number of intermediate CAs below this one.
+        /// The maximum number of intermediate CAs below this one. Self-signing
+        /// requires `None`. Issuing requires a value up to [`crate::MAX_PATH_LEN`].
         path_len: Option<u8>,
     },
     /// An end entity.

@@ -25,6 +25,10 @@ use crate::verify::{check_issued_by, check_may_certify, check_validity};
 /// Six calendar months last at least 181 days, so this never exceeds them.
 pub const MAX_LIFETIME_DAYS: u64 = 180;
 
+/// The largest pathLenConstraint we issue. Every CA certificate that we issue
+/// under another CA has one.
+pub const MAX_PATH_LEN: u8 = 4;
+
 /// What to put in a new certificate.
 #[derive(Clone, Debug)]
 pub struct Template {
@@ -109,20 +113,25 @@ pub(crate) fn check_issuer(
     if !issuer.extensions().is_ca() {
         return Err(Error::Path("issuer is not a CA"));
     }
-    if let (Usage::Ca { path_len }, Some(limit)) = (&template.usage, issuer.extensions().path_len())
-    {
-        if limit == 0 {
-            return Err(Error::Path("issuer may not issue CA certificates"));
-        }
-        if path_len.is_none_or(|path_len| path_len >= limit) {
-            return Err(Error::Path("path length must be below the issuer's"));
-        }
+    if let Usage::Ca { path_len } = template.usage {
+        check_path_len(path_len, issuer.extensions().path_len())?;
     }
     // Verifiers do not count self-issued certificates against pathLenConstraint.
     if names_are_similar(&template.subject.name, issuer.subject()) {
         return Err(Error::Path("subject must differ from the issuer's subject"));
     }
     Ok(())
+}
+
+fn check_path_len(path_len: Option<u8>, issuer_path_len: Option<u8>) -> Result<()> {
+    match issuer_path_len {
+        Some(0) => Err(Error::Path("issuer may not issue CA certificates")),
+        Some(limit) if path_len.is_none_or(|len| len >= limit) => {
+            Err(Error::Path("path length must be below the issuer's"))
+        }
+        _ if path_len.is_none_or(|len| len > MAX_PATH_LEN) => Err(Error::PathLen),
+        _ => Ok(()),
+    }
 }
 
 /// Check that `cert` stays within its issuer's validity and purposes.

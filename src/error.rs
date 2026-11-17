@@ -62,6 +62,13 @@ pub enum Error {
     )]
     Lifetime,
 
+    /// The requested path length is missing or exceeds [`crate::MAX_PATH_LEN`].
+    #[error(
+        "a subordinate CA needs a path length of at most {}",
+        crate::MAX_PATH_LEN
+    )]
+    PathLen,
+
     /// A Merkle Tree Certificate, CA or log is invalid.
     #[error("Merkle tree certificate: {0}")]
     Mtc(&'static str),

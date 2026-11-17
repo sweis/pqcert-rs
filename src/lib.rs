@@ -55,7 +55,7 @@ pub use certificate::Certificate;
 pub use encoding::{Block, MAX_DER_LEN, decode_blocks};
 pub use error::{Error, Result};
 pub use extensions::{Decoded, Extensions, Usage};
-pub use issue::{MAX_LIFETIME_DAYS, Template, issue, self_sign};
+pub use issue::{MAX_LIFETIME_DAYS, MAX_PATH_LEN, Template, issue, self_sign};
 pub use key::{Algorithm, PrivateKey, PublicKey};
 pub use name::{AltName, Subject, parse_name};
 pub use request::{Request, requested_extensions};

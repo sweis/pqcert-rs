@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 use libfuzzer_sys::{arbitrary, fuzz_target};
 use pqcert::der::asn1::ObjectIdentifier;
 use pqcert::{
-    AltName, Certificate, MAX_LIFETIME_DAYS, PrivateKey, Request, Subject, Template, Usage, issue,
-    parse_name, self_sign, verify_chain,
+    AltName, Certificate, MAX_LIFETIME_DAYS, MAX_PATH_LEN, PrivateKey, Request, Subject, Template,
+    Usage, issue, parse_name, self_sign, verify_chain,
 };
 use pqcert_fuzz::NOW;
 use pqcert_fuzz::model::Cert;
@@ -72,7 +72,7 @@ fuzz_target!(|input: Input<'_>| {
                 purposes: arcs.into_iter().flat_map(purpose).collect(),
             },
             None => Usage::Ca {
-                path_len: input.path_len,
+                path_len: input.path_len.map(|len| len % (MAX_PATH_LEN + 2)),
             },
         },
         not_before,
@@ -86,6 +86,10 @@ fuzz_target!(|input: Input<'_>| {
             check(&cert, &template);
             assert_eq!(cert.public_key(), key.public_key());
             assert_ne!(cert.subject(), cert.issuer());
+            let extensions = cert.extensions();
+            assert_eq!(extensions.is_ca(), extensions.path_len().is_some());
+            let limit = ca.extensions().path_len().unwrap_or(MAX_PATH_LEN + 1);
+            assert!(extensions.path_len() < Some(limit));
             verify_chain(&[cert, ca.clone()], &*ROOT, template.not_after).unwrap();
         }
         return;
