@@ -8,7 +8,8 @@ use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
-use clap::{Args, Parser, Subcommand};
+use clap::error::{ContextKind, ErrorKind};
+use clap::{Args, CommandFactory as _, Parser, Subcommand};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha384};
 
@@ -46,6 +47,7 @@ const STYLES: Styles = Styles::styled()
     .usage(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
     .valid(AnsiColor::Green.on_default());
 const BOLD: Style = Style::new().bold();
+const BAD: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
 
 #[derive(Parser)]
@@ -64,6 +66,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Generate a private key.
+    #[command(after_help = "Example: pqcert generate-key my.key")]
     GenerateKey {
         /// New file that only its owner can read, or "-" for stdout.
         #[arg(value_parser = parse_new_keyfile)]
@@ -75,12 +78,14 @@ enum Command {
     },
 
     /// Get the public key from a private key.
+    #[command(after_help = "Example: pqcert get-public-key my.key > my.pub")]
     GetPublicKey {
         /// Private key file.
         keyfile: String,
     },
 
     /// Create a self-signed certificate.
+    #[command(after_help = "Example: pqcert self-sign ca.key 6m ca \"CN=Example Root\" > ca.crt")]
     SelfSign {
         /// Private key file.
         keyfile: String,
@@ -93,6 +98,9 @@ enum Command {
     },
 
     /// Create a certificate signing request.
+    #[command(
+        after_help = "Example: pqcert request my.key server-auth CN=example.com dns:example.com > my.csr"
+    )]
     Request {
         /// Private key file.
         keyfile: String,
@@ -105,6 +113,7 @@ enum Command {
     },
 
     /// Issue a certificate for a request. Only the names come from the request.
+    #[command(after_help = "Example: pqcert sign ca.key ca.crt 1m server-auth my.csr > my.crt")]
     Sign {
         #[command(flatten)]
         ca: CaArgs,
@@ -114,6 +123,9 @@ enum Command {
     },
 
     /// Issue a certificate for an ML-KEM-1024 public key, which cannot sign a request.
+    #[command(
+        after_help = "Example: pqcert sign-key ca.key ca.crt 1m email-protection kem.pub CN=Alice > kem.crt"
+    )]
     SignKey {
         #[command(flatten)]
         ca: CaArgs,
@@ -123,6 +135,7 @@ enum Command {
     },
 
     /// Verify a certificate chain against trusted CA certificates.
+    #[command(after_help = "Example: pqcert verify ca.crt my.crt")]
     Verify {
         /// File with one or more trusted self-signed or Merkle Tree CA certificates.
         trusted: String,
@@ -144,6 +157,7 @@ enum Command {
     },
 
     /// Show certificates, requests or public keys without trusting them.
+    #[command(after_help = "Example: pqcert inspect my.csr")]
     Inspect {
         /// File to inspect.
         #[arg(default_value = STDIO)]
@@ -162,6 +176,7 @@ enum Command {
 #[derive(Subcommand)]
 enum MtcCommand {
     /// Create or renew the CA certificate. Do not use its key for any other CA.
+    #[command(after_help = "Example: pqcert mtc ca mtc.key 6m 32473.1 > mtc.crt")]
     Ca {
         /// Private key file.
         keyfile: String,
@@ -174,6 +189,7 @@ enum MtcCommand {
     },
 
     /// Create an empty issuance log. Never reuse a log number.
+    #[command(after_help = "Example: pqcert mtc new-log mtc.crt mtc.log")]
     NewLog {
         /// CA certificate file.
         ca_certfile: String,
@@ -187,6 +203,9 @@ enum MtcCommand {
     },
 
     /// Log and issue a standalone certificate for a request.
+    #[command(
+        after_help = "Example: pqcert mtc sign mtc.key mtc.crt mtc.log 1w server-auth my.csr > my.crt"
+    )]
     Sign {
         #[command(flatten)]
         ca: CaArgs,
@@ -199,6 +218,9 @@ enum MtcCommand {
     },
 
     /// Log and issue a standalone certificate for an ML-KEM-1024 public key.
+    #[command(
+        after_help = "Example: pqcert mtc sign-key mtc.key mtc.crt mtc.log 1w email-protection kem.pub CN=Alice > kem.crt"
+    )]
     SignKey {
         #[command(flatten)]
         ca: CaArgs,
@@ -211,12 +233,14 @@ enum MtcCommand {
     },
 
     /// Add a landmark and print the subtrees that verifiers should trust.
+    #[command(after_help = "Example: pqcert mtc landmark mtc.log > subtrees.txt")]
     Landmark {
         /// Log file.
         logfile: String,
     },
 
     /// Convert a certificate to its landmark-relative form, which has no signature.
+    #[command(after_help = "Example: pqcert mtc compact mtc.log my.crt > compact.crt")]
     Compact {
         /// Log file.
         logfile: String,
@@ -314,11 +338,10 @@ fn validity_from_now(seconds: NonZeroU64) -> CliResult<(u64, u64)> {
 
 #[derive(Args)]
 struct SubjectArgs {
-    /// Distinguished name (e.g. "CN=example.com,O=Example,C=US").
-    #[arg(value_parser = pqcert::parse_name)]
+    #[arg(value_parser = parse_subject, help = SUBJECT_HELP)]
     subject: Name,
 
-    /// Alternative names: dns:NAME, ip:ADDRESS, email:ADDRESS or uri:URI.
+    #[arg(value_parser = parse_alt_name, help = ALT_NAMES_HELP)]
     alt_names: Vec<AltName>,
 }
 
@@ -331,11 +354,41 @@ impl From<SubjectArgs> for Subject {
     }
 }
 
-const DURATION_HELP: &str =
-    "Validity in seconds, hours or days (e.g. \"600s\", \"12h\", \"90d\"), at most 180 days";
-const USAGE_HELP: &str = "\"ca\", \"ca:N\" to allow at most N CAs below it, or a comma-separated \
-    list of server-auth, client-auth, code-signing, email-protection, time-stamping, \
-    ocsp-signing or dotted OIDs";
+const DURATION_HELP: &str = "\
+How long the certificate is valid, at most 180 days (6m):
+  600s  seconds
+  1h    hours
+  1d    days
+  2w    weeks
+  1m    months of 30 days (not minutes)";
+
+const USAGE_HELP: &str = "\
+What the key may be used for:
+  ca                certification authority
+  ca:N              CA with at most N CA levels below it
+  server-auth       TLS server
+  client-auth       TLS client
+  code-signing      code signing
+  email-protection  S/MIME
+  time-stamping     time stamping (cannot be combined)
+  ocsp-signing      OCSP responder
+  1.2.3.4           any other purpose, as a dotted OID
+Combine purposes with commas: server-auth,client-auth";
+
+const SUBJECT_HELP: &str = "\
+Distinguished name: KEY=value pairs separated by commas
+  CN=example.com
+  \"CN=Example Root,O=Example Inc,C=US\"
+  \"CN=Example Root,O=Example\\, Inc\"  (escaped comma)
+Common keys: CN (common name), O (organization), OU (unit),
+L (locality), ST (state), C (two-letter country code)";
+
+const ALT_NAMES_HELP: &str = "\
+Alternative names, separated by spaces:
+  dns:example.com  \"dns:*.example.com\"
+  ip:192.0.2.1  ip:2001:db8::1
+  email:alice@example.com
+  uri:spiffe://example.com/service";
 
 fn parse_usage(text: &str) -> Result<Usage, String> {
     let usage = match text.split_once(':') {
@@ -346,7 +399,7 @@ fn parse_usage(text: &str) -> Result<Usage, String> {
         _ => (text.split(',').map(parse_purpose).collect::<Option<_>>())
             .map(|purposes| Usage::EndEntity { purposes }),
     };
-    usage.ok_or_else(|| format!("expected {USAGE_HELP}"))
+    usage.ok_or_else(|| format!("unknown usage\n\n{USAGE_HELP}"))
 }
 
 fn parse_purpose(text: &str) -> Option<ObjectIdentifier> {
@@ -354,16 +407,30 @@ fn parse_purpose(text: &str) -> Option<ObjectIdentifier> {
     known.map(|&(_, oid)| oid).or_else(|| text.parse().ok())
 }
 
-/// Parse a duration such as "90d" into seconds. There is no "m" because "6m"
-/// could mean minutes or months.
-fn parse_duration(text: &str) -> Result<NonZeroU64, &'static str> {
-    [('s', 1), ('h', 3600), ('d', 86_400)]
-        .into_iter()
-        .find_map(|(unit, seconds)| {
-            let count: u64 = text.strip_suffix(unit)?.parse().ok()?;
-            NonZeroU64::new(count.checked_mul(seconds)?)
-        })
-        .ok_or("expected a positive number followed by s, h or d")
+/// Parse a duration such as "90d" into seconds.
+fn parse_duration(text: &str) -> Result<NonZeroU64, String> {
+    const DAY: u64 = 86_400;
+    [
+        ('s', 1),
+        ('h', 3600),
+        ('d', DAY),
+        ('w', 7 * DAY),
+        ('m', 30 * DAY),
+    ]
+    .into_iter()
+    .find_map(|(unit, seconds)| {
+        let count: u64 = text.strip_suffix(unit)?.parse().ok()?;
+        NonZeroU64::new(count.checked_mul(seconds)?)
+    })
+    .ok_or_else(|| format!("expected a positive number and a unit\n\n{DURATION_HELP}"))
+}
+
+fn parse_subject(text: &str) -> Result<Name, String> {
+    pqcert::parse_name(text).map_err(|e| format!("{e}\n\n{SUBJECT_HELP}"))
+}
+
+fn parse_alt_name(text: &str) -> Result<AltName, String> {
+    text.parse().map_err(|e| format!("{e}\n\n{ALT_NAMES_HELP}"))
 }
 
 /// Catch `generate-key ml-kem-1024`, which would write an ML-DSA key to that file.
@@ -380,10 +447,32 @@ fn parse_time(text: &str) -> Result<DateTime, &'static str> {
 }
 
 fn main() {
-    if let Err(e) = run(Cli::parse().command) {
+    let cli = Cli::try_parse().unwrap_or_else(|e| exit_with_usage(&e));
+    if let Err(e) = run(cli.command) {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+/// clap only names missing arguments. Show the command's help as well, because
+/// it lists the values that they accept.
+fn exit_with_usage(error: &clap::Error) -> ! {
+    if error.kind() != ErrorKind::MissingRequiredArgument {
+        error.exit();
+    }
+    let mut command = Cli::command();
+    command.build();
+    for arg in std::env::args_os().skip(1) {
+        match command.find_subcommand(arg) {
+            Some(subcommand) => command = subcommand.clone(),
+            None => break,
+        }
+    }
+    let missing = error.get(ContextKind::InvalidArg);
+    let missing = missing.map(ToString::to_string).unwrap_or_default();
+    anstream::eprintln!("{BAD}error:{BAD:#} missing {missing}\n");
+    anstream::eprint!("{}", command.render_help().ansi());
+    std::process::exit(error.exit_code());
 }
 
 fn run(command: Command) -> CliResult {
@@ -882,7 +971,9 @@ mod tests {
 
     #[test]
     fn parses_durations() {
-        assert_eq!(parse_duration("90d").unwrap().get(), 7_776_000);
+        for (text, days) in [("24h", 1), ("90d", 90), ("2w", 14), ("6m", 180)] {
+            assert_eq!(parse_duration(text).unwrap().get(), days * 86_400);
+        }
         for text in [
             "",
             "d",
@@ -890,7 +981,7 @@ mod tests {
             "0s",
             "-1d",
             "1.5h",
-            "6m",
+            "1M",
             "1y",
             "999999999999999999d",
         ] {
@@ -928,6 +1019,6 @@ mod tests {
 
     #[test]
     fn cli_definition_is_consistent() {
-        <Cli as clap::CommandFactory>::command().debug_assert();
+        Cli::command().debug_assert();
     }
 }
