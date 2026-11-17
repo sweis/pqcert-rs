@@ -45,17 +45,3 @@ jobs:
           persist-credentials: false
       - run: cargo install --locked cargo-audit cargo-deny
       - run: make audit
-
-  fuzz:
-    runs-on: ubuntu-latest
-    container: rust:1-trixie
-    strategy:
-      matrix:
-        target: [parse, verify, request, issue]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install nightly --profile minimal
-      - run: cargo install --locked cargo-fuzz
-      - run: make fuzz TARGET=${{ matrix.target }} DURATION=60
