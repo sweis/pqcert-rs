@@ -1,0 +1,140 @@
+//! Certification path validation: the parts of RFC 5280 section 6.1 that apply
+//! to certificates without name or policy constraints.
+
+use der::oid::db::rfc5280::ANY_EXTENDED_KEY_USAGE;
+use x509_cert::ext::pkix::name::GeneralName;
+
+use crate::certificate::Certificate;
+use crate::encoding::verify_envelope;
+use crate::error::{Error, Result};
+use crate::extensions::Decoded;
+
+/// The maximum number of certificates in a chain.
+pub const MAX_CHAIN_LEN: usize = 8;
+
+/// Verify that `chain` leads to one of the self-signed `anchors` at time `now`
+/// (seconds since the Unix epoch), and return that anchor.
+///
+/// `chain` starts with the target certificate, and each certificate is issued
+/// by the next one. The anchor itself may be included at the end.
+///
+/// Revocation is not checked. The caller must check that the target's names
+/// and extended key usage are the ones it expects.
+pub fn verify_chain<'a>(
+    chain: &[Certificate],
+    anchors: &'a [Certificate],
+    now: u64,
+) -> Result<&'a Certificate> {
+    let [below_last @ .., last] = chain else {
+        return Err(Error::Path("chain is empty"));
+    };
+    if chain.len() > MAX_CHAIN_LEN {
+        return Err(Error::Path("chain is too long"));
+    }
+
+    let mut result = Err(Error::Path("no trust anchor matches the issuer"));
+    for anchor in anchors.iter().filter(|a| a.subject() == last.issuer()) {
+        let path = if anchor == last { below_last } else { chain };
+        result = verify_path(path, anchor, now).map(|()| anchor);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+/// `path` runs from the target up to, but not including, `anchor`.
+fn verify_path(path: &[Certificate], anchor: &Certificate, now: u64) -> Result<()> {
+    if anchor.issuer() != anchor.subject() {
+        return Err(Error::Path("trust anchor is not self-signed"));
+    }
+    check_issued_by(anchor, anchor)?;
+    check_validity(anchor, now)?;
+    let [target, intermediates @ ..] = path else {
+        return Ok(());
+    };
+
+    check_may_certify(anchor, target)?;
+    let mut issuer = anchor;
+    let mut max_path_len = None;
+    for cert in intermediates.iter().rev() {
+        check_issued_by(cert, issuer)?;
+        check_validity(cert, now)?;
+        check_may_certify(cert, target)?;
+        if cert.issuer() != cert.subject() {
+            max_path_len = match max_path_len {
+                Some(0) => return Err(Error::Path("pathLenConstraint exceeded")),
+                other => other.map(|n: u8| n.saturating_sub(1)),
+            };
+        }
+        max_path_len = match (max_path_len, cert.extensions().path_len()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        issuer = cert;
+    }
+    check_issued_by(target, issuer)?;
+    check_validity(target, now)
+}
+
+/// Check that the names and key identifiers chain and that the signature verifies.
+pub(crate) fn check_issued_by(cert: &Certificate, issuer: &Certificate) -> Result<()> {
+    if cert.issuer() != issuer.subject() {
+        return Err(Error::Path("issuer name does not match"));
+    }
+    let authority = cert.extensions().authority_key_id();
+    let key_ids_match = match (authority, issuer.extensions().subject_key_id()) {
+        (Some(authority), Some(subject)) => authority == subject,
+        // Only a self-signed certificate may omit either identifier.
+        _ => cert == issuer,
+    };
+    if !key_ids_match {
+        return Err(Error::Path("key identifiers do not match"));
+    }
+    if !authority_cert_matches(cert, issuer) {
+        return Err(Error::Path("authority issuer and serial do not match"));
+    }
+    verify_envelope(cert.as_der(), issuer.public_key())
+}
+
+/// The authority key identifier may also pin the issuer's own issuer and serial.
+fn authority_cert_matches(cert: &Certificate, issuer: &Certificate) -> bool {
+    let Some(Decoded { value: aki, .. }) = &cert.extensions().authority_key_id else {
+        return true;
+    };
+    let serial = issuer.as_x509().tbs_certificate().serial_number();
+    let name = GeneralName::DirectoryName(issuer.issuer().clone());
+    (aki.authority_cert_serial_number.iter()).all(|s| s == serial)
+        && (aki.authority_cert_issuer.iter()).all(|names| names.contains(&name))
+}
+
+/// Check that `ca` is a CA and allows the purposes of `target`, a certificate
+/// anywhere below it. RFC 5280 does not define extendedKeyUsage as a constraint
+/// on a CA, but technically constrained CAs rely on it.
+pub(crate) fn check_may_certify(ca: &Certificate, target: &Certificate) -> Result<()> {
+    // The profile guarantees that every CA certificate asserts keyCertSign.
+    if !ca.extensions().is_ca() {
+        return Err(Error::Path("issuer is not a CA"));
+    }
+    let Some(allowed) = ca.extensions().purposes() else {
+        return Ok(());
+    };
+    let purposes = target.extensions().purposes().unwrap_or_default();
+    if allowed.contains(&ANY_EXTENDED_KEY_USAGE) || purposes.iter().all(|p| allowed.contains(p)) {
+        Ok(())
+    } else {
+        Err(Error::Path("purpose is not allowed by an issuing CA"))
+    }
+}
+
+fn check_validity(cert: &Certificate, now: u64) -> Result<()> {
+    if (cert.not_before()..=cert.not_after()).contains(&now) {
+        return Ok(());
+    }
+    let validity = cert.as_x509().tbs_certificate().validity();
+    Err(Error::Validity {
+        subject: cert.subject().to_string(),
+        not_before: validity.not_before.to_date_time(),
+        not_after: validity.not_after.to_date_time(),
+    })
+}

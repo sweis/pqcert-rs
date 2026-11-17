@@ -1,0 +1,7 @@
+leaf	ok
+no-extensions	ok
+asks-for-ca	ok
+no-names	needs a subject
+other-name	only DNS, IP
+mldsa65	id-ml-dsa-65 is not allowed
+bad-signature	signature verification failed

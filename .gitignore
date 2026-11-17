@@ -1,0 +1,11 @@
+/target
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage
+
+# Local experiments. Test vectors under testdata/ are tracked.
+/*.key
+/*.pub
+/*.csr
+/*.crt

@@ -1,0 +1,20 @@
+---
+name: verify
+description: Verify pqcert changes by driving the CLI end to end and cross-checking with OpenSSL 3.5+.
+---
+
+# Verifying pqcert
+
+The surface is the `pqcert` CLI. `cargo build` puts it at `target/debug/pqcert`.
+
+1. Run the `sh` blocks of README.md in a scratch directory. Each `verify` must print `OK`.
+2. Run `make interop`, which drives the CLI against OpenSSL, including a TLS handshake.
+3. Probe failures. Each must exit with 1 or 2 and a one-line error:
+   - Flip a byte in a DER certificate or request.
+   - `--subject 'CN=a\'`, `--subject ''`, `--uri https://`, duration `90` or `9999y`.
+   - `sign --ca` with the CA's own name in different case.
+   - Random bytes, empty input and input over 1 MiB to `inspect`.
+   - RSA, ML-DSA-65, ML-KEM-768, encrypted and `priv-only` keys from OpenSSL.
+4. `inspect` a request whose subject has escape sequences. They must be printed escaped.
+
+On stable Rust, fuzz with `make fuzz FUZZ="cargo fuzz run -s none"`.

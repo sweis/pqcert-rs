@@ -1,0 +1,21 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# Keep algorithms outside CNSA 2.0 out of the build.
+deny = ["sha1", "md-5", "rsa", "ecdsa", "ed25519", "slh-dsa"]
+# Build-time only: the derive macros have not all moved to syn 3.
+skip = ["syn@2"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

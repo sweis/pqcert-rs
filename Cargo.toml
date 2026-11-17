@@ -1,0 +1,63 @@
+[workspace]
+# The fuzz crate is a standalone cargo-fuzz project with its own lockfile.
+exclude = ["fuzz"]
+
+[package]
+name = "pqcert"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Create and validate CNSA 2.0 (ML-DSA-87, ML-KEM-1024) X.509 certificates"
+repository = "https://github.com/sweis/pqcert-rs"
+readme = "README.md"
+categories = ["cryptography", "command-line-utilities"]
+keywords = ["x509", "ml-dsa", "ml-kem", "cnsa", "post-quantum"]
+publish = false
+
+[features]
+default = ["cli"]
+# Dependencies used only by the `pqcert` binary.
+cli = ["dep:anstream", "dep:clap", "dep:serde_json"]
+
+[[bin]]
+name = "pqcert"
+required-features = ["cli"]
+
+[dependencies]
+# Cryptography
+getrandom = { version = "0.4", features = ["sys_rng"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+ml-kem = { version = "0.3", features = ["zeroize"] }
+sha2 = { version = "0.11", default-features = false }
+subtle = { version = "2", default-features = false }
+zeroize = "1"
+
+# Encoding. The x509-cert `builder` feature is off because it pulls in SHA-1.
+der = { version = "0.8", features = ["derive", "oid", "pem", "std"] }
+pkcs8 = { version = "0.11", features = ["alloc"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+
+thiserror = "2"
+
+# CLI. anstream is already a dependency of clap.
+anstream = { version = "1", optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+# Unoptimized lattice arithmetic is slow and uses a lot of stack.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+arithmetic_side_effects = "warn"
