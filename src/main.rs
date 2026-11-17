@@ -356,9 +356,9 @@ impl From<SubjectArgs> for Subject {
 
 const DURATION_HELP: &str = "\
 How long the certificate is valid, at most 180 days:
-  600s  seconds
-  12h   hours
-  90d   days";
+  30m  minutes
+  12h  hours
+  90d  days";
 
 const USAGE_HELP: &str = "\
 What the key may be used for:
@@ -405,10 +405,9 @@ fn parse_purpose(text: &str) -> Option<ObjectIdentifier> {
     known.map(|&(_, oid)| oid).or_else(|| text.parse().ok())
 }
 
-/// Parse a duration such as "90d" into seconds. There is no "m" because "6m"
-/// could mean minutes or months.
+/// Parse a duration such as "90d" into seconds.
 fn parse_duration(text: &str) -> Result<NonZeroU64, String> {
-    [('s', 1), ('h', 3600), ('d', 86_400)]
+    [('m', 60), ('h', 3600), ('d', 86_400)]
         .into_iter()
         .find_map(|(unit, seconds)| {
             let count: u64 = text.strip_suffix(unit)?.parse().ok()?;
@@ -963,18 +962,18 @@ mod tests {
 
     #[test]
     fn parses_durations() {
-        for (text, days) in [("24h", 1), ("86400s", 1), ("90d", 90)] {
+        for (text, days) in [("24h", 1), ("1440m", 1), ("90d", 90)] {
             assert_eq!(parse_duration(text).unwrap().get(), days * 86_400);
         }
         for text in [
             "",
             "d",
             "90",
-            "0s",
+            "0m",
             "-1d",
             "1.5h",
             "2w",
-            "6m",
+            "60s",
             "1y",
             "999999999999999999d",
         ] {

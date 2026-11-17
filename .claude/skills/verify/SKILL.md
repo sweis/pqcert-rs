@@ -13,7 +13,7 @@ The surface is the `pqcert` CLI. `cargo build` puts it at `target/debug/pqcert`.
    - Flip a byte in a DER certificate or request.
    - Subject `'CN=a\'` or `''`, alternative name `uri:https://` or `example.com`.
    - Missing arguments: the output must list the accepted values.
-   - Duration `90`, `6m` or `181d`, and a duration that outlasts the CA.
+   - Duration `90`, `60s` or `181d`, and a duration that outlasts the CA.
    - `sign` a request for the CA's own name in different case.
    - Random bytes, empty input and input over 1 MiB to `inspect`.
    - RSA, ML-DSA-65, ML-KEM-768, encrypted and `priv-only` keys from OpenSSL.

@@ -77,7 +77,7 @@ OK
 | Argument | Values |
 |---|---|
 | `ALGORITHM` | `ml-dsa-87` (default) or `ml-kem-1024` |
-| `DURATION` | A number of seconds, hours or days, such as `600s`, `12h` or `90d`. At most `180d`. |
+| `DURATION` | A number of minutes, hours or days, such as `30m`, `12h` or `90d`. At most `180d`. |
 | `USAGE` | `ca`; `ca:N` to allow at most N CAs below it; or a comma-separated list of `server-auth`, `client-auth`, `code-signing`, `email-protection`, `time-stamping`, `ocsp-signing` or dotted OIDs |
 | `SUBJECT` | An RFC 4514 distinguished name: `KEY=value` pairs separated by commas, such as `CN=example.com` or `"CN=Example Root,O=Example,C=US"` |
 | `ALT_NAME` | `dns:NAME`, `ip:ADDRESS`, `email:ADDRESS` or `uri:URI` |
