@@ -85,7 +85,7 @@ enum Command {
     },
 
     /// Create a self-signed certificate.
-    #[command(after_help = "Example: pqcert self-sign ca.key 6m ca \"CN=Example Root\" > ca.crt")]
+    #[command(after_help = "Example: pqcert self-sign ca.key 180d ca \"CN=Example Root\" > ca.crt")]
     SelfSign {
         /// Private key file.
         keyfile: String,
@@ -113,7 +113,7 @@ enum Command {
     },
 
     /// Issue a certificate for a request. Only the names come from the request.
-    #[command(after_help = "Example: pqcert sign ca.key ca.crt 1m server-auth my.csr > my.crt")]
+    #[command(after_help = "Example: pqcert sign ca.key ca.crt 30d server-auth my.csr > my.crt")]
     Sign {
         #[command(flatten)]
         ca: CaArgs,
@@ -124,7 +124,7 @@ enum Command {
 
     /// Issue a certificate for an ML-KEM-1024 public key, which cannot sign a request.
     #[command(
-        after_help = "Example: pqcert sign-key ca.key ca.crt 1m email-protection kem.pub CN=Alice > kem.crt"
+        after_help = "Example: pqcert sign-key ca.key ca.crt 30d email-protection kem.pub CN=Alice > kem.crt"
     )]
     SignKey {
         #[command(flatten)]
@@ -176,7 +176,7 @@ enum Command {
 #[derive(Subcommand)]
 enum MtcCommand {
     /// Create or renew the CA certificate. Do not use its key for any other CA.
-    #[command(after_help = "Example: pqcert mtc ca mtc.key 6m 32473.1 > mtc.crt")]
+    #[command(after_help = "Example: pqcert mtc ca mtc.key 180d 32473.1 > mtc.crt")]
     Ca {
         /// Private key file.
         keyfile: String,
@@ -204,7 +204,7 @@ enum MtcCommand {
 
     /// Log and issue a standalone certificate for a request.
     #[command(
-        after_help = "Example: pqcert mtc sign mtc.key mtc.crt mtc.log 1w server-auth my.csr > my.crt"
+        after_help = "Example: pqcert mtc sign mtc.key mtc.crt mtc.log 7d server-auth my.csr > my.crt"
     )]
     Sign {
         #[command(flatten)]
@@ -219,7 +219,7 @@ enum MtcCommand {
 
     /// Log and issue a standalone certificate for an ML-KEM-1024 public key.
     #[command(
-        after_help = "Example: pqcert mtc sign-key mtc.key mtc.crt mtc.log 1w email-protection kem.pub CN=Alice > kem.crt"
+        after_help = "Example: pqcert mtc sign-key mtc.key mtc.crt mtc.log 7d email-protection kem.pub CN=Alice > kem.crt"
     )]
     SignKey {
         #[command(flatten)]
@@ -355,12 +355,10 @@ impl From<SubjectArgs> for Subject {
 }
 
 const DURATION_HELP: &str = "\
-How long the certificate is valid, at most 180 days (6m):
+How long the certificate is valid, at most 180 days:
   600s  seconds
-  1h    hours
-  1d    days
-  2w    weeks
-  1m    months of 30 days (not minutes)";
+  12h   hours
+  90d   days";
 
 const USAGE_HELP: &str = "\
 What the key may be used for:
@@ -407,22 +405,16 @@ fn parse_purpose(text: &str) -> Option<ObjectIdentifier> {
     known.map(|&(_, oid)| oid).or_else(|| text.parse().ok())
 }
 
-/// Parse a duration such as "90d" into seconds.
+/// Parse a duration such as "90d" into seconds. There is no "m" because "6m"
+/// could mean minutes or months.
 fn parse_duration(text: &str) -> Result<NonZeroU64, String> {
-    const DAY: u64 = 86_400;
-    [
-        ('s', 1),
-        ('h', 3600),
-        ('d', DAY),
-        ('w', 7 * DAY),
-        ('m', 30 * DAY),
-    ]
-    .into_iter()
-    .find_map(|(unit, seconds)| {
-        let count: u64 = text.strip_suffix(unit)?.parse().ok()?;
-        NonZeroU64::new(count.checked_mul(seconds)?)
-    })
-    .ok_or_else(|| format!("expected a positive number and a unit\n\n{DURATION_HELP}"))
+    [('s', 1), ('h', 3600), ('d', 86_400)]
+        .into_iter()
+        .find_map(|(unit, seconds)| {
+            let count: u64 = text.strip_suffix(unit)?.parse().ok()?;
+            NonZeroU64::new(count.checked_mul(seconds)?)
+        })
+        .ok_or_else(|| format!("expected a positive number and a unit\n\n{DURATION_HELP}"))
 }
 
 fn parse_subject(text: &str) -> Result<Name, String> {
@@ -971,7 +963,7 @@ mod tests {
 
     #[test]
     fn parses_durations() {
-        for (text, days) in [("24h", 1), ("90d", 90), ("2w", 14), ("6m", 180)] {
+        for (text, days) in [("24h", 1), ("86400s", 1), ("90d", 90)] {
             assert_eq!(parse_duration(text).unwrap().get(), days * 86_400);
         }
         for text in [
@@ -981,7 +973,8 @@ mod tests {
             "0s",
             "-1d",
             "1.5h",
-            "1M",
+            "2w",
+            "6m",
             "1y",
             "999999999999999999d",
         ] {
