@@ -1,4 +1,4 @@
-.PHONY: all check test audit interop vectors fuzz
+.PHONY: all check test audit interop vectors fuzz fuzz-differential
 
 # The fast loop
 all: check test
@@ -27,10 +27,16 @@ vectors:
 	scripts/gen-vectors.sh testdata/openssl
 
 # Requires nightly and `cargo install cargo-fuzz`. On stable, pass
-# FUZZ="cargo fuzz run -s none". Targets: parse, verify, request, issue.
+# FUZZ="cargo fuzz run -s none". Targets: parse, verify, chain, request, issue, name, mtc.
 FUZZ ?= cargo +nightly fuzz run
 TARGET ?= parse
 DURATION ?= 60
 fuzz:
-	scripts/seed-corpus.sh fuzz/corpus/$(TARGET)
-	$(FUZZ) $(TARGET) -- -max_len=16384 -max_total_time=$(DURATION)
+	scripts/seed-corpus.sh $(TARGET)
+	RUSTC_WRAPPER="$(CURDIR)/fuzz/rustc-wrapper.sh" $(FUZZ) $(TARGET) -- \
+		-dict=fuzz/$(if $(filter name issue,$(TARGET)),name,der).dict \
+		-max_len=16384 -timeout=10 -max_total_time=$(DURATION)
+
+# Compare the chains found by `make fuzz TARGET=chain` with OpenSSL 3.5 or later.
+fuzz-differential:
+	fuzz/differential.sh

@@ -193,6 +193,27 @@ fn limits_the_lifetime_of_every_certificate() {
     }
 }
 
+#[test]
+fn keeps_subordinate_cas_within_the_limits_of_the_issuer() {
+    let public_key = key("openssl/leaf.key").public_key().clone();
+    for (issuer, path_len, allowed) in [
+        ("ca-path-len-1", Some(0), true),
+        ("ca-path-len-1", Some(1), false),
+        ("ca-path-len-1", None, false),
+        ("ca-server-only", Some(0), true),
+    ] {
+        let issuer = cert(&format!("openssl/{issuer}.crt"));
+        let template = Template {
+            subject: subject("CN=a", vec![]),
+            usage: Usage::Ca { path_len },
+            not_before: issuer.not_before(),
+            not_after: issuer.not_before(),
+        };
+        let result = issue(&key("openssl/ca.key"), &issuer, &public_key, &template);
+        assert_eq!(result.is_ok(), allowed, "{path_len:?}");
+    }
+}
+
 /// Replace the first occurrence of `from` with `to` inside the outermost
 /// SEQUENCE of `der` and fix up that SEQUENCE's length.
 fn patch(der: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {

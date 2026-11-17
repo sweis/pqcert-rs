@@ -122,7 +122,8 @@ pqcert self-sign root.key 180d ca "CN=Example Root,O=Example,C=US" > root.crt
 
 ### Intermediate CA
 
-`ca:0` means that this CA can only issue end-entity certificates.
+`ca:0` means that this CA can only issue end-entity certificates. A CA below one
+with `ca:N` needs a number smaller than `N`.
 
 ```sh
 pqcert generate-key issuer.key
@@ -274,12 +275,16 @@ Parsing a certificate enforces canonical DER and
 sections 4, 6 and 7, plus the RFC 5280 rules for the fields it reads.
 `verify` then checks name and key identifier chaining, signatures, validity,
 `cA`, `pathLenConstraint`, and that a CA's extendedKeyUsage allows the target's.
+A CA that may also sign other data and has no extendedKeyUsage counts as asking
+for every purpose. Unknown extensions, otherName values and policy qualifiers
+are opaque.
 
 Not implemented:
 
 - **Name and policy constraints.** Certificates with nameConstraints,
   policyConstraints, policyMappings or inhibitAnyPolicy are rejected. The
   profile requires relying parties to process them, so this is a compliance gap.
+  Proxy certificates and IP address or AS number delegations are rejected too.
 - **Revocation.** CRLs and OCSP are neither generated nor checked.
 - **Application checks.** `verify` does not match host names or require a purpose.
 - **Path building.** Chains must be in order, and trust anchors must be self-signed.
@@ -293,7 +298,10 @@ See [notes/design.md](notes/design.md) for the reasoning and references.
 make          # rustfmt, clippy and tests (a few seconds)
 make interop  # cross-check with OpenSSL 3.5+, including a mutual TLS handshake
 make audit    # cargo audit and cargo deny
-make fuzz TARGET=parse DURATION=60   # optional, not run in CI; also: verify, request, issue
+make fuzz TARGET=parse DURATION=60  # also: verify, chain, request, issue, name, mtc
+make fuzz-differential              # check the chain corpus against OpenSSL 3.5+
 ```
+
+Fuzzing is optional and does not run in CI.
 
 Test vectors are described in [testdata/README.md](testdata/README.md).

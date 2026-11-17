@@ -313,9 +313,11 @@ dependencies = [
 name = "pqcert-fuzz"
 version = "0.0.0"
 dependencies = [
+ "base64ct",
  "libfuzzer-sys",
  "ml-dsa",
  "pqcert",
+ "sha2",
 ]
 
 [[package]]

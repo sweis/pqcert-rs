@@ -111,9 +111,9 @@ impl Extensions {
     }
 }
 
-pub(crate) fn all_distinct(mut oids: impl Iterator<Item = ObjectIdentifier>) -> bool {
+pub(crate) fn all_distinct(mut items: impl Iterator<Item: Ord>) -> bool {
     let mut seen = BTreeSet::new();
-    oids.all(|oid| seen.insert(oid))
+    items.all(|item| seen.insert(item))
 }
 
 fn decode<'a, T>(extension: &'a Extension) -> Result<Decoded<T>>

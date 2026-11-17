@@ -109,8 +109,14 @@ pub(crate) fn check_issuer(
     if !issuer.extensions().is_ca() {
         return Err(Error::Path("issuer is not a CA"));
     }
-    if matches!(template.usage, Usage::Ca { .. }) && issuer.extensions().path_len() == Some(0) {
-        return Err(Error::Path("issuer may not issue CA certificates"));
+    if let (Usage::Ca { path_len }, Some(limit)) = (&template.usage, issuer.extensions().path_len())
+    {
+        if limit == 0 {
+            return Err(Error::Path("issuer may not issue CA certificates"));
+        }
+        if path_len.is_none_or(|path_len| path_len >= limit) {
+            return Err(Error::Path("path length must be below the issuer's"));
+        }
     }
     // Verifiers do not count self-issued certificates against pathLenConstraint.
     if names_are_similar(&template.subject.name, issuer.subject()) {

@@ -4,7 +4,8 @@
 
 use pqcert::mtc::TrustedSubtree;
 use pqcert::{
-    Certificate, Error, PrivateKey, PublicKey, Request, verify_chain, verify_chain_with_subtrees,
+    Certificate, Error, PrivateKey, PublicKey, Request, Subject, Template, Usage, issue,
+    parse_name, verify_chain, verify_chain_with_subtrees,
 };
 
 /// 2030-01-01T00:00:00Z
@@ -126,8 +127,23 @@ fn every_single_byte_change_is_rejected() {
 
 #[test]
 fn chain_length_is_bounded() {
-    let anchors = load_certificates("root-with-aki").unwrap();
-    let chain = vec![anchors[0].clone(); pqcert::MAX_CHAIN_LEN + 1];
+    let key = PrivateKey::parse(&read("openssl/root.key")).unwrap();
+    let anchors = load_certificates("root").unwrap();
+    let mut chain = anchors.clone();
+    while chain.len() <= pqcert::MAX_CHAIN_LEN {
+        let name = parse_name(&format!("CN={}", chain.len())).unwrap();
+        let template = Template {
+            subject: Subject {
+                name,
+                alt_names: Vec::new(),
+            },
+            usage: Usage::Ca { path_len: None },
+            not_before: NOW,
+            not_after: NOW,
+        };
+        let cert = issue(&key, &chain[0], key.public_key(), &template).unwrap();
+        chain.insert(0, cert);
+    }
     verify_chain(&chain[1..], &anchors, NOW).unwrap();
     check(verify_chain(&chain, &anchors, NOW), "too long", "long");
     check(verify_chain(&[], &anchors, NOW), "empty", "empty");

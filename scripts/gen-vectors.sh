@@ -229,6 +229,34 @@ TO=20500101000000Z leaf leaf-until-2050 ok $SIGN $SERVER $AKI
 FROM=20491231235959Z TO=20500101000000Z root generalized-time \
   "only valid from 2049-12-31T23:59:59Z to 2050-01-01" $CA $CA_KU "$(ski root)" $NO_AKI
 
+# --- Found by fuzzing and formal verification ---
+
+# anyExtendedKeyUsage with a padded arc, and an arc that wraps around to serverAuth.
+leaf padded-oid "not canonical or too large" $SIGN extendedKeyUsage=DER:30070605551d258000 $AKI
+leaf oversized-oid "not canonical or too large" $SIGN \
+  extendedKeyUsage=DER:300e060c2b0601050507039080808001 $AKI
+leaf san-padded-registered-id "not canonical or too large" $SIGN $SERVER $AKI \
+  subjectAltName=DER:300688042a038004
+leaf aki-issuer-not-directory-name "must be one non-empty directoryName" $SIGN $SERVER \
+  "authorityKeyIdentifier=DER:301e8014$(key_id root)a103820161820101"
+leaf proxy-cert-info "unsupported extension" $SIGN $SERVER $AKI \
+  proxyCertInfo=DER:300c300a06082b06010505071501
+ca ca-ip-delegation "unsupported extension" $CA $CA_KU "$(ski ca)" $AKI sbgp-ipAddrBlock=IPv4:10.0.0.0/8
+ca ca-as-delegation "unsupported extension" $CA $CA_KU "$(ski ca)" $AKI sbgp-autonomousSysNum=AS:64496
+expect root-with-aki root-with-aki,root-with-aki "more than once"
+expect root sub-ca,ca-server-only ok
+cert sub-ca-signing /CN=Sub ca2 ca ca $CA $CA_KU,digitalSignature "$(ski ca2)" $AKI
+expect root sub-ca-signing,ca ok
+expect root sub-ca-signing,ca-server-only "purpose is not allowed"
+# A UUID OID and a UniversalString, which pqcert cannot decode, in an opaque value.
+leaf other-name-opaque ok $SIGN $SERVER $AKI \
+  subjectAltName=DER:302da02b06092b0601040181fd5903a01e301c06146983f09da7ebcfdee0c7a1a7b2c0948cc8f9d7761c0400000061
+leaf aki-issuer-empty "must be one non-empty directoryName" $SIGN $SERVER \
+  "authorityKeyIdentifier=DER:301f8014$(key_id root)a104a4023000820101"
+# The issuer of an unsigned certificate (RFC 9925) is well-formed despite its empty value.
+leaf aki-issuer-unsigned "issuer and serial do not match" $SIGN $SERVER \
+  "authorityKeyIdentifier=DER:302f8014$(key_id root)a114a4123010310e300c06082b060105050719010c00820101"
+
 # --- Certificate requests ---
 
 # request <name> <subject> <key> <expected> <extension>...

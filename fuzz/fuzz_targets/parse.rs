@@ -1,11 +1,42 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use pqcert::der::Decode;
+use pqcert::der::{Decode, pem};
 use pqcert::x509_cert::{self, request::CertReq};
-use pqcert::{Certificate, Extensions, PrivateKey, PublicKey, Request, requested_extensions};
+use pqcert::{Certificate, Extensions, PrivateKey, PublicKey, Request};
+use pqcert::{decode_blocks, requested_extensions};
+use pqcert_fuzz::skeleton::expand_unsigned;
+use pqcert_fuzz::use_der_mutator;
 
-// No parser may panic, and whatever they accept must survive a round trip.
+use_der_mutator!();
+
 fuzz_target!(|data: &[u8]| {
+    check_pem(data);
+    check(data);
+    if let Some(der) = expand_unsigned(data) {
+        check(&der);
+    }
+});
+
+/// The decoder must not skip or invent anything between the boundaries.
+fn check_pem(data: &[u8]) {
+    let without_eol = |text: &[u8]| -> Vec<_> {
+        let bytes = text.iter().copied();
+        bytes.filter(|byte| !b"\r\n".contains(byte)).collect()
+    };
+    let text = without_eol(data);
+    let mut rest = text.as_slice();
+    for block in decode_blocks(data).unwrap_or_default() {
+        if let Some(label) = block.label {
+            let pem = pem::encode_string(&label, pem::LineEnding::LF, &block.der).unwrap();
+            let pem = without_eol(pem.as_bytes());
+            let start = rest.windows(pem.len()).position(|window| window == pem);
+            rest = &rest[start.unwrap() + pem.len()..];
+        }
+    }
+}
+
+/// No parser may panic, and whatever they accept must survive a round trip.
+fn check(data: &[u8]) {
     for cert in Certificate::parse_all(data).unwrap_or_default() {
         let pem = cert.to_pem().unwrap();
         assert_eq!(Certificate::parse(pem.as_bytes()).unwrap(), cert);
@@ -30,4 +61,4 @@ fuzz_target!(|data: &[u8]| {
         let extensions = requested_extensions(&request.info);
         let _ = format!("{} {extensions:?}", request.info.subject);
     }
-});
+}

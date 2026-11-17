@@ -1,13 +1,15 @@
 //! Certification path validation: the parts of RFC 5280 section 6.1 that apply
 //! to certificates without name or policy constraints.
 
+use std::collections::BTreeSet;
+
 use der::oid::db::rfc5280::ANY_EXTENDED_KEY_USAGE;
-use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::ext::pkix::{KeyUsage, name::GeneralName};
 
 use crate::certificate::Certificate;
 use crate::encoding::verify_envelope;
 use crate::error::{Error, Result};
-use crate::extensions::Decoded;
+use crate::extensions::{Decoded, all_distinct};
 use crate::mtc::{TrustedSubtree, verify_proof};
 
 /// The maximum number of certificates in a chain.
@@ -43,6 +45,9 @@ pub fn verify_chain_with_subtrees<'a>(
     };
     if chain.len() > MAX_CHAIN_LEN {
         return Err(Error::Path("chain is too long"));
+    }
+    if !all_distinct(chain.iter().map(Certificate::as_der)) {
+        return Err(Error::Path("certificate appears more than once"));
     }
 
     let mut result = Err(Error::Path("no trust anchor matches the issuer"));
@@ -150,7 +155,17 @@ pub(crate) fn check_may_certify(ca: &Certificate, target: &Certificate) -> Resul
     let Some(allowed) = ca.extensions().purposes() else {
         return Ok(());
     };
-    let purposes = target.extensions().purposes().unwrap_or_default();
+    let allowed: BTreeSet<_> = allowed.iter().collect();
+    // Only a CA may omit extendedKeyUsage. It may then sign for any purpose,
+    // unless keyUsage limits it to certificates and CRLs.
+    let signs = |usage: &Decoded<KeyUsage>| {
+        usage.value.digital_signature() || usage.value.non_repudiation()
+    };
+    let purposes = match target.extensions().purposes() {
+        Some(purposes) => purposes,
+        None if target.extensions().key_usage.iter().any(signs) => &[ANY_EXTENDED_KEY_USAGE],
+        None => &[],
+    };
     if allowed.contains(&ANY_EXTENDED_KEY_USAGE) || purposes.iter().all(|p| allowed.contains(p)) {
         Ok(())
     } else {

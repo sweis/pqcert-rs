@@ -8,9 +8,11 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+base64ct = { version = "1", features = ["alloc"] }
 libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 ml-dsa = "0.1"
 pqcert = { path = "..", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 [[bin]]
 name = "parse"
@@ -36,6 +38,27 @@ bench = false
 [[bin]]
 name = "issue"
 path = "fuzz_targets/issue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain"
+path = "fuzz_targets/chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "name"
+path = "fuzz_targets/name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mtc"
+path = "fuzz_targets/mtc.rs"
 test = false
 doc = false
 bench = false

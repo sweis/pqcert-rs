@@ -88,3 +88,17 @@ root	below-sub-ca,sub-ca,ca-server-only	ok
 root	leaf,ca-server-only	purpose is not allowed
 root	leaf-until-2050	ok
 generalized-time	generalized-time	only valid from 2049-12-31T23:59:59Z to 2050-01-01
+root	padded-oid	not canonical or too large
+root	oversized-oid	not canonical or too large
+root	san-padded-registered-id	not canonical or too large
+root	aki-issuer-not-directory-name	must be one non-empty directoryName
+root	proxy-cert-info	unsupported extension
+root	ca-ip-delegation	unsupported extension
+root	ca-as-delegation	unsupported extension
+root-with-aki	root-with-aki,root-with-aki	more than once
+root	sub-ca,ca-server-only	ok
+root	sub-ca-signing,ca	ok
+root	sub-ca-signing,ca-server-only	purpose is not allowed
+root	other-name-opaque	ok
+root	aki-issuer-empty	must be one non-empty directoryName
+root	aki-issuer-unsigned	issuer and serial do not match

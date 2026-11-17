@@ -34,6 +34,9 @@ const ATTRIBUTES: [(ObjectIdentifier, &[Tag], RangeInclusive<usize>); 11] = [
     (rfc3280::EMAIL_ADDRESS, IA5_STRING, 1..=255),
 ];
 
+/// URL parsers find a host in these URIs even if the slashes are missing.
+const HOST_SCHEMES: [&str; 6] = ["file", "ftp", "http", "https", "ws", "wss"];
+
 /// The identity a certificate or request binds to a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Subject {
@@ -74,7 +77,10 @@ impl AltName {
         Ok(Some(match name {
             GeneralName::DnsName(name) => {
                 let host = name.as_str().strip_prefix("*.").unwrap_or(name.as_str());
-                ensure(is_dns_name(host), "invalid DNS name in subjectAltName")?;
+                ensure(
+                    is_dns_name(host) && name.as_str().len() <= 253,
+                    "invalid DNS name in subjectAltName",
+                )?;
                 Self::Dns(name.to_string())
             }
             GeneralName::IpAddress(octets) => Self::Ip(
@@ -149,6 +155,9 @@ fn normalize(text: &str) -> Option<String> {
     let mut hex_escaped = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
+        if "\";<>".contains(c) {
+            return None;
+        }
         if c != '\\' {
             hex_escaped.push(c);
             continue;
@@ -240,22 +249,27 @@ fn check_attribute(attribute: &AttributeTypeAndValue) -> Result<()> {
 fn is_dns_name(name: &str) -> bool {
     let is_label = |label: &str| {
         (1..=63).contains(&label.len())
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && is_made_of(label, b"-")
             && !label.starts_with('-')
             && !label.ends_with('-')
     };
-    // A numeric top-level label means this is really an IP address.
+    // URL parsers read a name that ends in a decimal or hexadecimal number as an IP address.
     let top_level = name.rsplit('.').next().unwrap_or_default();
-    name.len() <= 253
-        && name.split('.').all(is_label)
-        && !top_level.bytes().all(|b| b.is_ascii_digit())
+    let is_number = match top_level.as_bytes() {
+        [b'0', b'x' | b'X', digits @ ..] => digits.iter().all(u8::is_ascii_hexdigit),
+        digits => digits.iter().all(u8::is_ascii_digit),
+    };
+    name.len() <= 253 && name.split('.').all(is_label) && !is_number
+}
+
+fn is_made_of(text: &str, punctuation: &[u8]) -> bool {
+    (text.bytes()).all(|b| b.is_ascii_alphanumeric() || punctuation.contains(&b))
 }
 
 fn is_email(address: &str) -> bool {
     address.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && local.bytes().all(|b| b.is_ascii_graphic()) && is_dns_name(domain)
+        let is_atom = |atom: &str| !atom.is_empty() && is_made_of(atom, b"!#$%&'*+-/=?^_`{|}~");
+        local.len() <= 64 && local.split('.').all(is_atom) && is_dns_name(domain)
     })
 }
 
@@ -263,13 +277,19 @@ fn is_email(address: &str) -> bool {
 fn is_uri(uri: &str) -> bool {
     uri.split_once(':').is_some_and(|(scheme, rest)| {
         scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+            && is_made_of(scheme, b"+-.")
             && !rest.is_empty()
-            && rest.bytes().all(|b| b.is_ascii_graphic())
-            && rest.strip_prefix("//").is_none_or(has_valid_host)
+            && is_made_of(rest, b"-._~:/?#[]@!$&'()*+,;=%")
+            && rest.split('%').skip(1).all(starts_with_hex_octet)
+            && match rest.strip_prefix("//") {
+                Some(after_slashes) => has_valid_host(after_slashes),
+                None => !HOST_SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme)),
+            }
     })
+}
+
+fn starts_with_hex_octet(text: &str) -> bool {
+    matches!(text.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
 }
 
 fn has_valid_host(after_slashes: &str) -> bool {
@@ -277,7 +297,9 @@ fn has_valid_host(after_slashes: &str) -> bool {
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
-    let host_and_port = authority.rsplit('@').next().unwrap_or_default();
+    let host_and_port = authority
+        .split_once('@')
+        .map_or(authority, |(_, rest)| rest);
     let host = match host_and_port.rsplit_once(':') {
         Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
         _ => host_and_port,
@@ -325,6 +347,9 @@ mod tests {
             r"CN=a\",
             r"CN=a\4",
             r"CN=a\x",
+            "CN=a;b",
+            "CN=<a>",
+            r#"CN="a""#,
             &long,
         ];
         for text in bad {
@@ -382,9 +407,21 @@ mod tests {
             "a_b.com",
             "a\0.com",
             "192.0.2.1",
+            "192.0.2.0x1",
             "bücher.example",
+            &format!("*.{}a", "a.".repeat(126)),
         ];
-        let email = ["a", "@a.com", "a@", "a@b@c.com", "a b@c.com", "a@*.com"];
+        let email = [
+            "a",
+            "@a.com",
+            "a@",
+            "a@b@c.com",
+            "a b@c.com",
+            "a@*.com",
+            "a..b@c.com",
+            "<a>@b.com",
+            &format!("{}@b.com", "a".repeat(65)),
+        ];
         let uri = [
             "/relative",
             "1a:b",
@@ -395,6 +432,12 @@ mod tests {
             "a://b_c",
             "a://[x]",
             "a://b:c",
+            "a:<b>",
+            "a:%4",
+            "a:%zz",
+            "a://b@c@d.com",
+            "HTTPS:/a_b",
+            r"a://b\@c.com",
         ];
         let bad = (dns.map(|s| AltName::Dns(s.into())).into_iter())
             .chain(email.map(|s| AltName::Email(s.into())))

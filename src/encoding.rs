@@ -1,9 +1,9 @@
 //! PEM framing, strict DER decoding, and the signed envelope that certificates
 //! and certificate requests share.
 
-use der::asn1::{AnyRef, BitStringRef};
+use der::asn1::{AnyRef, BitStringRef, ObjectIdentifier};
 use der::pem::{self, LineEnding};
-use der::{Decode, Encode, Sequence, Tag, Tagged};
+use der::{Decode, Encode, Sequence, SliceReader, Tag, Tagged};
 use getrandom::rand_core::TryCryptoRng;
 use x509_cert::spki::AlgorithmIdentifierRef;
 use zeroize::Zeroizing;
@@ -32,7 +32,7 @@ pub fn decode_blocks(input: &[u8]) -> Result<Vec<Block>> {
 
     let mut blocks = Vec::new();
     let mut rest = input;
-    while !rest.trim_ascii().is_empty() {
+    while !rest.trim_ascii_start().is_empty() {
         let (block, tail) = split_after_pem_end(rest)
             .ok_or_else(|| Error::Encoding("expected DER or a complete PEM block".into()))?;
         let mut decoder = pem::Decoder::new_detect_wrap(block).map_err(pem_error)?;
@@ -107,7 +107,33 @@ where
     }
     let value = T::from_der(der)?;
     ensure(value.to_der()? == der, "encoding is not canonical DER")?;
+    check_oids(der)?;
     Ok(value)
+}
+
+/// Re-encoding copies OIDs as they are, so check them separately. Call this after
+/// decoding: whatever fails to decode here is inside an ANY value, which is opaque.
+fn check_oids(der: &[u8]) -> Result<()> {
+    let mut pending = vec![der];
+    while let Some(der) = pending.pop() {
+        let mut reader = SliceReader::new(der)?;
+        while let Ok(any) = AnyRef::decode(&mut reader) {
+            if let Ok(oid) = any.decode_as() {
+                check_oid(&oid)?;
+            } else if any.tag().is_constructed() {
+                pending.push(any.value());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `const-oid` accepts arcs that are padded with 0x80 or do not fit in 32 bits.
+pub(crate) fn check_oid(oid: &ObjectIdentifier) -> Result<()> {
+    ensure(
+        ObjectIdentifier::from_arcs(oid.arcs()) == Ok(*oid),
+        "object identifier is not canonical or too large",
+    )
 }
 
 /// The `SIGNED{ToBeSigned}` structure of RFC 5912.
@@ -165,6 +191,15 @@ mod tests {
 
         let properties = EMPTY_SEQUENCE.replace('X', "CERTIFICATE PROPERTIES");
         assert!(decode_one((properties + EMPTY_SEQUENCE).as_bytes(), "X").is_ok());
+    }
+
+    #[test]
+    fn decodes_bundles_in_linear_time() {
+        let bundle = EMPTY_SEQUENCE.repeat(5_000) + &" ".repeat(5_000_000);
+        let start = std::time::Instant::now();
+        assert_eq!(decode_blocks(bundle.as_bytes()).unwrap().len(), 5_000);
+        // About a minute if the trailing space is scanned once per block.
+        assert!(start.elapsed().as_secs() < 10);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use der::referenced::OwnedToRef;
 use x509_cert::Version;
 use x509_cert::ext::pkix::{KeyUsages, name::GeneralName};
 
+use crate::encoding::check_oid;
 use crate::error::{Error, Result, ensure};
 use crate::extensions::{Decoded, Extensions, all_distinct};
 use crate::key::{Algorithm, SIGNATURE_LEN};
@@ -16,11 +17,18 @@ use crate::name::{AltName, check_name};
 
 /// Extensions that restrict which paths are valid. We do not implement them,
 /// so we fail closed whether or not they are marked critical.
-const UNSUPPORTED_CONSTRAINTS: [ObjectIdentifier; 4] = [
+const UNSUPPORTED_CONSTRAINTS: [ObjectIdentifier; 9] = [
     rfc5280::ID_CE_NAME_CONSTRAINTS,
     rfc5280::ID_CE_POLICY_CONSTRAINTS,
     rfc5280::ID_CE_POLICY_MAPPINGS,
     rfc5280::ID_CE_INHIBIT_ANY_POLICY,
+    // IP address and AS number delegation (RFC 3779 and RFC 8360)
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.7"),
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.8"),
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.28"),
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.29"),
+    // RFC 3820 proxyCertInfo
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.14"),
 ];
 
 /// Purposes that RFC 5280 section 4.2.1.12 does not list as consistent with
@@ -169,6 +177,16 @@ fn check_common_extensions(cert: &x509_cert::Certificate, extensions: &Extension
             aki.authority_cert_issuer.is_some() == aki.authority_cert_serial_number.is_some(),
             "authorityCertIssuer and authorityCertSerialNumber must appear together",
         )?;
+        match aki.authority_cert_issuer.as_deref() {
+            None => {}
+            Some([GeneralName::DirectoryName(name)]) if *name == unsigned_issuer()? => {}
+            Some([GeneralName::DirectoryName(name)]) if !name.is_empty() => check_name(name)?,
+            Some(_) => {
+                return Err(Error::Profile(
+                    "authorityCertIssuer must be one non-empty directoryName",
+                ));
+            }
+        }
     }
     ensure(
         extensions.purposes().is_none_or(|p| !p.is_empty()),
@@ -203,6 +221,7 @@ fn check_alt_names(names: &[GeneralName]) -> Result<()> {
             ensure(!name.is_empty(), "empty directoryName in subjectAltName")?;
             check_name(name)
         }
+        GeneralName::RegisteredId(oid) => check_oid(oid),
         name => AltName::from_general_name(name).map(drop),
     })
 }

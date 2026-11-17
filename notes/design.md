@@ -45,7 +45,9 @@
 Stricter than the specifications require: certificatePolicies must be
 non-critical in self-signed CAs too; serial numbers must be positive; names may
 only hold PrintableString, UTF8String or IA5String values without control
-characters; clientAuth is treated as inconsistent with keyEncipherment.
+characters; clientAuth is treated as inconsistent with keyEncipherment;
+authorityCertIssuer must be a single directoryName; email addresses must not have
+a quoted local part; OID arcs must fit in 32 bits, which excludes `2.25` UUIDs.
 
 Merkle Tree Certificates are covered in
 [research-merkle-tree-certs.md](research-merkle-tree-certs.md).
