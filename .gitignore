@@ -3,6 +3,7 @@
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/coverage
+/lean/.lake
 
 # Local experiments. Test vectors under testdata/ are tracked.
 /*.key

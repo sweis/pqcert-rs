@@ -1,4 +1,4 @@
-.PHONY: all check test audit interop vectors fuzz fuzz-differential
+.PHONY: all check test audit interop vectors fuzz fuzz-differential lean lean-conformance
 
 # The fast loop
 all: check test
@@ -40,3 +40,15 @@ fuzz:
 # Compare the chains found by `make fuzz TARGET=chain` with OpenSSL 3.5 or later.
 fuzz-differential:
 	fuzz/differential.sh
+
+# Optional, and not run in CI. Both Lean targets require elan.
+# Check the proofs and the audit, then replay them in a fresh kernel.
+lean:
+	cd lean && lake build --wfail && lake env lean Audit.lean
+	cd lean && lake env leanchecker --fresh Pqcert
+
+# Compare the Lean model with the library. SEED selects the random cases.
+SEED ?= 1
+lean-conformance:
+	cd lean && lake build conformance
+	cargo run --release --example gen_lean_cases -- $(SEED) | lean/.lake/build/bin/conformance

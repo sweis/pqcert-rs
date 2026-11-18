@@ -302,8 +302,10 @@ make interop  # cross-check with OpenSSL 3.5+, including a mutual TLS handshake
 make audit    # cargo audit and cargo deny
 make fuzz TARGET=parse DURATION=60  # also: verify, chain, request, issue, name, mtc
 make fuzz-differential              # check the chain corpus against OpenSSL 3.5+
+make lean lean-conformance          # check the proofs, compare model and code
 ```
 
-Fuzzing is optional and does not run in CI.
+Fuzzing and the Lean targets are optional and do not run in CI.
 
-Test vectors are described in [testdata/README.md](testdata/README.md).
+Test vectors are described in [testdata/README.md](testdata/README.md), and the
+formal model and its proofs in [lean/README.md](lean/README.md).

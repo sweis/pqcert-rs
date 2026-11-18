@@ -1,0 +1,17 @@
+name = "pqcert"
+version = "0.1.0"
+defaultTargets = ["Pqcert", "conformance"]
+
+# The model of the Rust library, the specifications, and the proofs.
+# `Audit.lean` is not a target: `make lean` runs it every time, because it reads the directory.
+[[lean_lib]]
+name = "Pqcert"
+globs = ["Pqcert", "Pqcert.+"]
+
+# Replays Rust-generated cases through the model.
+[[lean_lib]]
+name = "Conformance"
+
+[[lean_exe]]
+name = "conformance"
+root = "Conformance.Main"

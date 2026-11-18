@@ -22,3 +22,4 @@ The surface is the `pqcert` CLI. `cargo build` puts it at `target/debug/pqcert`.
 5. `inspect` a request whose subject has escape sequences. They must be printed escaped.
 
 On stable Rust, fuzz with `make fuzz FUZZ="cargo fuzz run -s none"`.
+After changing a check or an error message in `src/`, update `lean/` and run `make lean lean-conformance`.
